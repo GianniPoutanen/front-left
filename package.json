@@ -1,5 +1,5 @@
 {
-  "name": "ticketing-webapp",
+  "name": "front-left",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "share": "node src/server.js --share",
+    "demo": "node src/server.js --demo --share",
     "test": "node --test"
   }
 }

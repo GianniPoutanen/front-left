@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "app", "runtimeExecutable": "node", "runtimeArgs": ["src/server.js"], "port": 3000 }
+    { "name": "app", "runtimeExecutable": "node", "runtimeArgs": ["src/server.js"], "port": 3000 },
+    { "name": "demo", "runtimeExecutable": "node", "runtimeArgs": ["src/server.js", "--demo"], "env": { "PORT": "4001" }, "port": 4001 }
   ]
 }
