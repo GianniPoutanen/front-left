@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { accessNotes, finish, openFinish, peak, spanText, summary, warnings } from '../public/schedule.js';
-import { openStore, Problem } from '../src/store.js';
+import { Problem } from '../src/store.js';
+import { openDemo, openStore } from '../src/local.js';
 import { createApp } from '../src/server.js';
-import { openDemo } from '../src/demo.js';
 
 let clock = new Date(2027, 0, 10, 12, 0);
 const store = openStore(':memory:', () => clock);
@@ -616,18 +616,57 @@ test('the demo can start again, and leaves real cookies alone', async () => {
   const app = createApp(openDemo(), { demo: () => openDemo() });
   await new Promise((done) => app.listen(0, '127.0.0.1', done));
   const at = `http://127.0.0.1:${app.address().port}`;
-  const home = () => fetch(`${at}/`, { headers: { cookie: 'me=real-token; events=real' } });
+  const home = () => fetch(`${at}/`, { headers: { cookie: 'me=real-token; events=real; side=organiser' } });
   const first = await home();
   assert.deepEqual(first.headers.getSetCookie(), []);
   const page = await first.text();
   assert.match(page, /Loose Cables/);
   assert.match(page, /made up/);
   const body = new URLSearchParams({ ...details, ...formTimes, title: 'Added in the demo' });
-  await fetch(`${at}/new/trivia`, { method: 'POST', body, redirect: 'manual' });
+  await fetch(`${at}/new/trivia`, { method: 'POST', body, redirect: 'manual', headers: { cookie: 'side=organiser' } });
   assert.match(await (await home()).text(), /Added in the demo/);
   assert.equal((await fetch(`${at}/reset`, { method: 'POST', redirect: 'manual' })).status, 303);
   assert.doesNotMatch(await (await home()).text(), /Added in the demo/);
   app.close(); app.closeAllConnections();
   assert.equal((await post('/reset', {})).status, 404, 'the real app has nothing to reset');
   assert.doesNotMatch(await (await get('/')).text(), /made up/);
+});
+
+test('the demo has a guest side and an organiser side that share events', async () => {
+  const app = createApp(openDemo(), { demo: () => openDemo() });
+  await new Promise((done) => app.listen(0, '127.0.0.1', done));
+  const ask = (path, side, body) => fetch(`http://127.0.0.1:${app.address().port}${path}`, { method: body ? 'POST' : 'GET', body: body && new URLSearchParams(body), redirect: 'manual', headers: { cookie: side ? `side=${side}` : '' } });
+  const read = async (...args) => (await ask(...args)).text();
+
+  for (const as of ['', 'guest', 'organiser']) assert.doesNotMatch(await read('/', as), /undefined|null|\[object/);
+  assert.match(await read('/'), /Log in as a guest[\s\S]*Log in as an organiser/);
+  assert.match((await ask('/login', '', { side: 'guest' })).headers.get('set-cookie'), /^side=guest;/);
+  assert.equal((await ask('/login', '', { side: 'admin' })).status, 404);
+  assert.match((await ask('/logout', 'guest', { go: '1' })).headers.get('set-cookie'), /^side=; .*Max-Age=0/);
+
+  const on = await read('/', 'guest');
+  for (const [title, there] of [['Loose Cables', true], ['Trivia at the Bowlo', true], ['Beginner pottery', false], ['Open mic', false], ['Zine and record', false]]) assert.equal(on.includes(title), there, title);
+  assert.doesNotMatch(on, /\/m\//, 'guests get no organiser links');
+  assert.equal((await ask('/new/trivia', 'guest')).headers.get('location'), '/');
+  assert.equal((await ask('/tickets', 'organiser')).headers.get('location'), '/');
+  assert.match(await read('/tickets', 'guest'), /Open mic[\s\S]*Where you've been[\s\S]*Zine and record/);
+
+  const path = on.match(/href="(\/e\/trivia[^"]+)"/)[1];
+  const form = await read(path, 'guest');
+  assert.match(form, /name="name" value="Casey"/);
+  assert.match(form, /<nav class="side"/);
+  assert.doesNotMatch(await read(path), /<nav class="side"/, 'someone with only the link is on neither side');
+  const team = form.match(/name="(answer_\d+)"/)[1];
+  const ticket = (await ask(`${path}/book`, 'guest', { name: 'Casey', size: '2', [team]: 'Front Row', key: 'casey' })).headers.get('location');
+  assert.match(await read(ticket, 'guest'), /saved in/);
+  assert.match(await read('/tickets', 'guest'), /Trivia at the Bowlo/);
+  const dashboard = (await read('/', 'organiser')).match(/href="(\/m\/[^"]+)"><span><strong>Trivia at/)[1];
+  assert.match(await read(dashboard, 'organiser'), /Casey/);
+  assert.equal((await ask(`${ticket}/handback`, 'guest', { count: '2', from: '2' })).status, 303);
+  assert.doesNotMatch(await read('/tickets', 'guest'), /Trivia at the Bowlo/);
+  for (const page of ['/', '/tickets', path, dashboard]) assert.match(await read(page, 'guest'), /class="demo"/);
+
+  app.close(); app.closeAllConnections();
+  assert.equal((await post('/login', { side: 'guest' })).status, 404, 'the real app has no pretend login');
+  assert.equal((await get('/tickets')).status, 404);
 });

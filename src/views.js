@@ -209,6 +209,41 @@ ${draft && html`<footer class="foot"><form method="post" action="${base}/open" d
 </main>`, { script: 'manage' });
 }
 
+/** The way in to the demo. Nothing real is checked, so there is no password to type. */
+export const login = ({ online, ended, busy } = {}) => page('Log in', html`<main class="stack">
+${brand}
+${ended && html`<p class="warn"><strong>That demo has ended.</strong> Demos are wiped after 7 days. Log in to start a new one.</p>`}${busy && problem('Too many demos were started from here. Wait a minute and try again.')}
+<h1>Who are you today?</h1>
+<p class="soft">This is a pretend login, so there's no password. You can swap sides whenever you like.</p>
+<div class="logins">
+${[['guest', 'free', 'Guest', 'Find something to go to, book your places and keep your tickets together.'], ['organiser', 'trivia', 'Organiser', 'Put on an event, see who is coming and let people in at the door.']].map(([side, look, name, what]) => html`<form method="post" action="/login" class="login ${look}" data-once><input type="hidden" name="side" value="${side}"><div class="split"><h2>${name}</h2>${art(templateById(look))}</div><p>${what}</p><button class="main">Log in as ${side === 'guest' ? 'a guest' : 'an organiser'}</button></form>`)}
+</div>
+<p class="soft">Both sides share the same events, so what you book as a guest shows up for the organiser.</p>
+${online && html`<p class="soft">You get your own copy of the demo. It's free events only for now, and nothing is emailed.</p>`}
+</main>`, { tone: 'wide' });
+
+const SIDES = { guest: [['/', "What's on"], ['/tickets', 'Your tickets']], organiser: [['/', 'Your events']] };
+/** The bar across the top of the demo once someone has picked a side. */
+export const sideNav = (side, path) => html`<nav class="side" aria-label="${side === 'guest' ? 'Guest' : 'Organiser'}"><a class="brand" href="/"><img src="/icon.svg" alt="Front Left" width="32" height="32"><span>${side === 'guest' ? 'Guest' : 'Organiser'}</span></a>${SIDES[side].map(([to, name]) => html`<a href="${to}" ${to === path ? html`aria-current="page"` : ''}>${name}</a>`)}<form method="post" action="/logout"><button>Log out</button></form></nav>`;
+
+const show = (event, href, extra) => html`<a class="show ${lookOf(event).id}" href="${href}">${art(lookOf(event))}<span><strong>${event.title}</strong><small>${summary(event.loads)}</small><small>${event.place}</small><b>${extra}</b></span></a>`;
+
+export const whatsOn = ({ person, events }) => page("What's on", html`<main class="stack">
+<h1>What's on, ${person.name}?</h1>
+${events.length > 0 ? html`<div class="stack tight">${events.map((e) => show(e, `/e/${e.slug}`, e.left < 1 ? 'Full' : e.left <= 10 ? `${places(e.left)} left` : 'Free'))}</div>` : html`<p class="note">Nothing is open for bookings right now.</p>`}
+</main>`);
+
+export function yourTickets({ tickets }) {
+  const past = tickets.filter((b) => b.event.finished);
+  const coming = tickets.filter((b) => !b.event.finished);
+  const row = (b) => show(b.event, `/t/${b.token}`, people(b.size));
+  return page('Your tickets', html`<main class="stack">
+<h1>Your tickets</h1>
+${coming.length > 0 ? html`<div class="stack tight">${coming.map(row)}</div>` : html`<p class="note">No tickets yet. <a href="/">See what's on</a></p>`}
+${past.length > 0 && html`<section class="stack tight"><h2>Where you've been</h2>${past.map(row)}</section>`}
+</main>`);
+}
+
 export const notYet = () => page('Not open yet', html`<main class="stack"><h1>Bookings aren't open yet</h1><p>The organiser is still getting this one ready. Try the link again later.</p>${brand}</main>`);
 
 function ticketName(event, id) {
@@ -222,7 +257,7 @@ function ticketName(event, id) {
 const copyBox = (label, link) => html`<div class="copy"><input readonly value="${link}" aria-label="${label}"><button type="button" data-copy>Copy</button></div>`;
 
 /** preview is the dashboard to go back to. It shows the same page, but nothing can be booked from it. */
-export function eventPage({ event, values, error, key, preview }) {
+export function eventPage({ event, values, error, key, preview, person }) {
   const look = lookOf(event);
   const most = Math.max(1, Math.min(MAX_PARTY, event.left));
   const many = event.tickets.length > 1;
@@ -243,7 +278,7 @@ ${!many && only.name && only.name !== event.title && html`<strong>${only.name}</
 ${!many && event.left <= 10 && html`<p class="soft">${places(event.left)} left.</p>`}
 <div class="stack tight"><label for="name"><strong>Your name</strong></label><input class="field" id="name" name="name" value="${values.name}" autocomplete="name" maxlength="80" required></div>
 ${event.questions.map((q) => html`<div class="stack tight"><label for="answer_${q.id}"><strong>${q.text}</strong>${!q.required && html` <span class="soft">(optional)</span>`}</label><input class="field" id="answer_${q.id}" name="answer_${q.id}" value="${values.answers[q.id]}" maxlength="200" ${q.required ? html`required` : ''}></div>`)}
-<p class="soft">No account and no mailing list. Only the organiser and their helpers see your name${event.questions.length > 0 ? ' and answers' : ''}.</p>
+<p class="soft">${person ? '' : 'No account and no mailing list. '}Only the organiser and their helpers see your name${event.questions.length > 0 ? ' and answers' : ''}.</p>
 <input type="hidden" name="key" value="${key}">`}
 ${preview && html`<section class="note stack tight"><h2>After they book</h2>${event.after_info || event.contact ? html`<span class="soft">This only shows on their ticket.</span>${aboutText(event.after_info)}${event.contact && html`<p>Questions? Contact the organiser: <strong>${contactLink(event.contact)}</strong></p>`}` : html`<span>Nothing extra shows on their ticket yet.</span>`}</section>`}
 </div>
@@ -251,7 +286,7 @@ ${preview && html`<section class="note stack tight"><h2>After they book</h2>${ev
 ${preview ? html`<footer class="foot"><a class="button" href="${preview}">Back to dashboard</a></footer></main>` : html`${!closed && html`<footer class="foot"><button class="main">Book my place</button></footer>`}</form>`}`);
 }
 
-export function ticket({ booking, error, link }) {
+export function ticket({ booking, error, link, kept }) {
   const { event } = booking;
   const look = lookOf(event);
   if (booking.size === 0) return page('Handed back', html`<main class="stack"><h1>All sorted, ${booking.name}</h1><p>Your places at ${event.title} are free for someone else. Thanks for letting them know.</p>${event.canBook && event.left > 0 && html`<a class="button" href="/e/${event.slug}">Book again</a>`}</main>`, { tone: look.id });
@@ -262,7 +297,7 @@ ${problem(error)}
 <p>At the door, just say your name.</p>
 ${(event.after_info || event.contact) && html`<section class="note stack tight"><h2>For people who are coming</h2>${aboutText(event.after_info)}${event.contact && html`<p>Questions? Contact the organiser: <strong>${contactLink(event.contact)}</strong></p>`}</section>`}
 ${aboutText(event.about)}
-<div class="stack tight"><strong>Save this page to change your booking</strong><span>We don't send emails yet, so this link is your ticket.</span>${copyBox('Your ticket link', link)}</div>
+<div class="stack tight">${kept ? html`<strong>This is saved in <a href="/tickets">your tickets</a></strong><span>To show it on another phone, use this link.</span>` : html`<strong>Save this page to change your booking</strong><span>We don't send emails yet, so this link is your ticket.</span>`}${copyBox('Your ticket link', link)}</div>
 ${booking.arrived === 0 && html`<details class="note"><summary>Can't come?</summary><form method="post" action="/t/${booking.token}/handback" class="stack tight" data-once><input type="hidden" name="from" value="${booking.size}">
 ${booking.size > 1 ? html`<label for="count">How many places are you handing back?</label><select class="field" id="count" name="count">${Array.from({ length: booking.size }, (_, i) => booking.size - i).map((n) => html`<option value="${n}">${n === booking.size ? `All ${n}` : n}</option>`)}</select>` : html`<input type="hidden" name="count" value="1"><span>This frees your place for someone else.</span>`}
 <button class="button">Hand back</button></form></details>`}

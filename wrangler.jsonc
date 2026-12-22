@@ -1,0 +1,16 @@
+{
+  // Puts the demo online with Cloudflare Workers. See "Put the demo online" in README.md.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "front-left",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./public" },
+  "durable_objects": { "bindings": [{ "name": "DEMO", "class_name": "Demo" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Demo"] }],
+  // For each address: new demos, and other changes such as bookings, each minute.
+  "ratelimits": [
+    { "name": "STARTS", "namespace_id": "4101", "simple": { "limit": 5, "period": 60 } },
+    { "name": "CHANGES", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+  ]
+}

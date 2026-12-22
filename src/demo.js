@@ -1,5 +1,5 @@
-// Made-up events for showing the app to people. Kept in memory, so nothing here touches real data.
-import { openStore, wallClock } from './store.js';
+// Made-up events for showing the app to people.
+import { wallClock } from './store.js';
 import { templateById } from './templates.js';
 
 const NAMES = ['Priya N', 'Tom Whelan', 'Aisha', 'Jules and co', 'Marco R', 'Bec', 'Wei Lin', 'Sione T', 'Grace O', 'Dev', 'Hana K', 'Lachie', 'Noor', 'Freya B', 'Ollie', 'Rosa M', 'Kit', 'Yusuf A', 'Edie', 'Sam P', 'Tariq', 'Mei', 'Callum D', 'Ines', 'Nadia', 'Big Pete', 'Thu', 'Angus', 'Leila', 'Zoe H'];
@@ -7,12 +7,17 @@ const SIZES = [2, 4, 1, 3, 2, 5, 2, 1, 6, 2, 3];
 const TEAMS = ['Quiz Pro Quo', 'Les Quizerables', 'Table Nine', 'The Know-It-Alls', 'Agatha Quiztie', 'Four Guesses', 'Just Here For Chips', 'Trivia Newton John'];
 const FOOD = ['1 vegetarian', 'Gluten free', '', '2 vegan', '', '', 'Nut allergy'];
 const DAY = 86_400_000;
+/** Who you are on the guest side. */
+export const GUEST = 'Casey';
 
-export function openDemo(now = () => new Date()) {
+/** open gets a clock and gives back an empty store. */
+export function fillDemo(open, now = () => new Date()) {
   let clock = new Date(now().getTime() - 60 * DAY);
   // The samples are made in the past, so that some have already started or finished.
-  const store = openStore(':memory:', () => clock ?? now());
+  const store = open(() => clock ?? now());
   const me = store.newOrganiser();
+  const casey = store.newPerson(GUEST);
+  const caseyBooks = (event, size) => store.keepTicket(casey, store.book(event.slug, { name: GUEST, size, answers: {} }));
   let turn = 0;
 
   const on = (days, time) => `${wallClock(new Date(now().getTime() + days * DAY)).slice(0, 10)}T${time}`;
@@ -42,7 +47,8 @@ export function openDemo(now = () => new Date()) {
 
   const fair = add('free', { title: 'Zine and record fair', place: 'Green Street Hall', capacity: '80', questions: [], sorted: 5,
     tickets: [{ name: '', times: [{ start: on(-21, '11:00'), end: '15:00' }] }] });
-  fill(fair, 0, 71);
+  fill(fair, 0, 70);
+  caseyBooks(fair, 1);
 
   add('class', { title: 'Beginner pottery', place: 'Studio 3, Mill Lane', capacity: '10', open: false, contact: '', about: 'Two evenings, from first lump to glazed bowl. Clay and aprons are included.',
     venue: { person: 'Mill Lane Studios', reach: 'hello@example.com', notes: '', get_in: '17:30', out_by: '20:30' },
@@ -72,8 +78,9 @@ export function openDemo(now = () => new Date()) {
   const began = new Date(Math.floor(now().getTime() / 900_000) * 900_000 - 1_800_000);
   const mic = add('blank', { title: 'Open mic', place: 'The Back Room', capacity: '40', sorted: 5, about: 'Five minutes each. Sign up at the door.',
     tickets: [{ name: '', times: [{ start: wallClock(began), end: wallClock(new Date(began.getTime() + 4 * 3_600_000)).slice(11) }] }] });
-  fill(mic, 0, 31);
-  store.doorList(mic).guests.forEach((g, i) => { if (i % 3 !== 2) store.setArrived(mic, g.id, g.time, i % 5 === 1 ? 1 : g.size); });
+  fill(mic, 0, 29);
+  caseyBooks(mic, 2);
+  store.doorList(mic).guests.filter((g) => g.name !== GUEST).forEach((g, i) => { if (i % 3 !== 2) store.setArrived(mic, g.id, g.time, i % 5 === 1 ? 1 : g.size); });
 
   clock = null;
   return store;

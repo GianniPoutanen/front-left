@@ -1,5 +1,4 @@
 // Everything that reads or changes data. No HTTP or HTML in here.
-import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { placeLabels, templateById } from './templates.js';
 import { finish, openFinish, peak, spanText, stretches, when } from '../public/schedule.js';
@@ -17,7 +16,6 @@ export class Problem extends Error {
   constructor(message, page = 'tickets') { super(message); this.page = page; }
 }
 
-const token = () => randomBytes(18).toString('base64url');
 const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const longText = (value) => String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, 1000);
 const wholeNumber = (value) => (/^\d{1,6}$/.test(String(value ?? '').trim()) ? Number(value) : NaN);
@@ -28,12 +26,14 @@ export function wallClock(date = new Date()) {
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
 }
 
-export function openStore(path, now = () => new Date()) {
-  const db = new DatabaseSync(path);
+/**
+ * db has exec, prepare, transaction and close: see local.js for Node and worker.js for Cloudflare.
+ * suffix goes on the end of every link, so the online demo can tell whose copy a link belongs to.
+ */
+export function createStore(db, now = () => new Date(), { suffix = '' } = {}) {
+  const { transaction } = db;
+  const token = () => randomBytes(18).toString('base64url') + suffix;
   db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 3000;
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
@@ -129,6 +129,13 @@ export function openStore(path, now = () => new Date()) {
       done INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS tasks_by_event ON tasks(event_id);
+    -- Guests who log in. Only the demo has these for now.
+    CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS kept_tickets (
+      person_id INTEGER NOT NULL REFERENCES people(id),
+      booking_id INTEGER NOT NULL REFERENCES bookings(id),
+      PRIMARY KEY (person_id, booking_id)
+    );
     CREATE TABLE IF NOT EXISTS answers (
       booking_id INTEGER NOT NULL REFERENCES bookings(id),
       question_id INTEGER NOT NULL REFERENCES questions(id),
@@ -144,18 +151,6 @@ export function openStore(path, now = () => new Date()) {
   `);
 
   // Taking the write lock first means two people can't both get the last place.
-  function transaction(work) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
   if (!db.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'after_info'").get()) db.exec("ALTER TABLE events ADD COLUMN after_info TEXT NOT NULL DEFAULT ''; ALTER TABLE events ADD COLUMN contact TEXT NOT NULL DEFAULT '';");
   // Events made before drafts existed were open from the start, so they count as opened.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'was_opened'").get()) db.exec('ALTER TABLE events ADD COLUMN was_opened INTEGER NOT NULL DEFAULT 1');
@@ -372,7 +367,7 @@ export function openStore(path, now = () => new Date()) {
     const d = readDetails(input);
     if (d.tickets.some((t) => t.times[0].start <= wallClock(now()))) throw new Problem('That date has already gone. Pick a later one.');
     const words = d.title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'event';
-    const event = { slug: `${words}-${randomBytes(4).toString('hex')}`, manage_token: token(), door_token: token() };
+    const event = { slug: `${words}-${randomBytes(4).toString('hex')}${suffix}`, manage_token: token(), door_token: token() };
     return transaction(() => {
       const { lastInsertRowid } = db.prepare(`INSERT INTO events (slug, manage_token, door_token, template, title, place, about, after_info, contact, capacity, organiser_id, created_at, is_open, was_opened)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`)
@@ -564,6 +559,20 @@ export function openStore(path, now = () => new Date()) {
     return { ...booking, arrived, answers: answersOf(booking.id), event, ticket: event.tickets.find((t) => t.id === booking.ticket_id) };
   }
 
+  const firstPerson = () => db.prepare('SELECT * FROM people ORDER BY id LIMIT 1').get() ?? null;
+  function newPerson(name) {
+    db.prepare('INSERT INTO people (name) VALUES (?)').run(name);
+    return firstPerson();
+  }
+  const keepTicket = (person, booking) => { db.prepare('INSERT OR IGNORE INTO kept_tickets (person_id, booking_id) VALUES (?, ?)').run(person.id, booking.id); };
+  const starts = (event) => event.loads.map((l) => l.start).sort()[0];
+  const bySoonest = (a, b) => (starts(a) < starts(b) ? -1 : 1);
+  /** Tickets this person booked, soonest first. Ones handed back are left out. */
+  const ticketsFor = (person) => db.prepare('SELECT b.token FROM kept_tickets k JOIN bookings b ON b.id = k.booking_id WHERE k.person_id = ? AND b.size > 0').all(person.id)
+    .map((b) => bookingByToken(b.token)).sort((a, b) => bySoonest(a.event, b.event));
+  /** Everything that can be booked now, soonest first. */
+  const whatsOn = () => db.prepare('SELECT * FROM events WHERE is_open = 1').all().map(withPlaces).filter((e) => e.canBook).sort(bySoonest);
+
   function handBack(value, count, from) {
     const n = wholeNumber(count);
     return transaction(() => {
@@ -631,5 +640,5 @@ export function openStore(path, now = () => new Date()) {
     });
   }
 
-  return { createEvent, updateEvent, setOpen, preview, eventBySlug, eventByManageToken, eventByDoorToken, book, bookingByToken, handBack, guests, doorList, organiserByToken, firstOrganiser, newOrganiser, eventsOf, placesOf, adopt, joinOrganisers, renewOrganiser, venueOf, saveVenue, placeByToken, savePlace, updatePlace, switchPlace, removePlace, addTask, setTask, removeTask, setArrived, addWalkIn, newKey: token, close: () => db.close() };
+  return { createEvent, updateEvent, setOpen, preview, eventBySlug, eventByManageToken, eventByDoorToken, book, bookingByToken, handBack, firstPerson, newPerson, keepTicket, ticketsFor, whatsOn, guests, doorList, organiserByToken, firstOrganiser, newOrganiser, eventsOf, placesOf, adopt, joinOrganisers, renewOrganiser, venueOf, saveVenue, placeByToken, savePlace, updatePlace, switchPlace, removePlace, addTask, setTask, removeTask, setArrived, addWalkIn, newKey: token, close: () => db.close() };
 }
