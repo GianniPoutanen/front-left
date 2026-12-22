@@ -40,7 +40,7 @@ export default {
       return go('/', [`demo=${token}; Path=/; Max-Age=${LASTS / 1000}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`, sideCookie(side, secure)]);
     }
 
-    const isLink = ['e', 'm', 'd', 't', 'p', 'me'].includes(area);
+    const isLink = ['e', 'm', 'd', 't', 'o', 'p', 'me'].includes(area);
     const demo = isLink ? demoIn(id) : mine;
     if (demo) return env.DEMO.getByName(demo).fetch(request);
     if (url.pathname === '/') return page(200, login({ online: true }));
@@ -99,7 +99,7 @@ export class Demo extends DurableObject {
       }),
       transaction: (work) => this.ctx.storage.transactionSync(work),
       close: () => {},
-    }, clock, { suffix: `.${id}` });
+    }, clock, { suffix: `.${id}`, payments: true });
   }
 
   async fetch(request) {

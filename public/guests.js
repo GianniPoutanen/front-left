@@ -1,4 +1,6 @@
 // The second page of the event form, and moving between the two pages.
+import { promptChips } from './prompts.js';
+
 const $ = (id) => document.getElementById(id);
 const form = $('event-form');
 const editing = form.hasAttribute('data-editing');
@@ -58,27 +60,7 @@ form.addEventListener('invalid', (e) => {
   if (fold) fold.open = true;
 }, true);
 
-// ---- Tap a prompt to start a line ----
-for (const chips of form.querySelectorAll('[data-prompts]')) {
-  const box = $(chips.dataset.prompts);
-  chips.hidden = false;
-  chips.addEventListener('click', (e) => {
-    const { prompt } = e.target.dataset;
-    if (!prompt) return;
-    const start = `${prompt}: `;
-    let row = box.value.split('\n').findIndex((line) => line.startsWith(`${prompt}:`));
-    if (row < 0) {
-      const text = box.value.trimEnd();
-      if (text.length + start.length + 1 > box.maxLength) return;
-      box.value = text ? `${text}\n${start}` : start;
-      row = box.value.split('\n').length - 1;
-      summarise();
-    }
-    const end = box.value.split('\n').slice(0, row + 1).join('\n').length;
-    box.focus();
-    box.setSelectionRange(end, end);
-  });
-}
+promptChips(form, summarise);
 
 // ---- What each closed section holds ----
 function summarise() {

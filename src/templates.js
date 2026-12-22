@@ -6,7 +6,7 @@ export const templates = [
     art: ['M42 30h36l-6 14c22 10 26 44 6 60H42c-20-16-16-50 6-60z', 'M29 68h62v10H29z', 'M14 104h92v9H14z'] },
   { id: 'free', name: 'Get-together', hint: 'Just know who is coming', colour: '#ffc49b', title: 'Street picnic', capacity: 50, tasks: ['Permission to use the space', 'Shade or wet weather cover', 'Bins', 'Toilets nearby', 'Tables and rugs'], questions: [{ text: 'How many kids are coming?' }], about: 'Bring a plate to share.',
     art: ['M4 20q56 36 112 0v5q-56 36-112 0z M20 84h80v8H20z', 'M14 30l22 10-16 24z M106 30l-22 10 16 24z M28 92h64l-6 20H34z', 'M46 43h28l-14 28z'] },
-  { id: 'blank', name: 'Something else', hint: 'Start with the basics', colour: '#c9b6ff', title: '', capacity: 30, tasks: ['Keys, or someone to let you in', 'Tables and chairs', 'Sound', 'Lights and heating', 'Toilets'], questions: [], about: '',
+  { id: 'blank', name: 'Start from scratch', hint: 'Add your own name and details', colour: '#c9b6ff', title: '', capacity: 30, tasks: ['Keys, or someone to let you in', 'Tables and chairs', 'Sound', 'Lights and heating', 'Toilets'], questions: [], about: '',
     art: ['M14 36h92v18a8 8 0 0 0 0 16v18H14V70a8 8 0 0 0 0-16z', 'M76 42h4v8h-4z M76 58h4v8h-4z M76 74h4v8h-4z', 'M30 50h34v8H30z M30 66h22v8H30z'] },
 ];
 // Suggestions for any event, on top of the ones its template starts with.
@@ -17,6 +17,8 @@ export const beforePrompts = ['What to bring', 'Parking', 'Food and drink', 'Acc
 export const afterPrompts = ['Full address', 'Getting in', 'Video link', 'On the day'];
 // Lines about the place itself, so they are worth keeping for the next event there.
 export const placeLabels = { about: ['Parking', 'Access'], after_info: ['Full address', 'Getting in'] };
+// Ideas for the access list. People can write their own.
+export const accessIdeas = ['Step-free entrance', 'Accessible toilet', 'Lift to every floor', 'Accessible parking', 'Hearing loop', 'Quiet space'];
 // Every label shown in bold, including one older events may use.
 export const infoLabels = [...beforePrompts, ...afterPrompts, 'Kids'];
 

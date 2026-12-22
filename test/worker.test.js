@@ -87,8 +87,8 @@ test('each visitor has their own copy, and guests can book in it from another ph
   const booked = await cf.ask(`${guest}/book`, { body: { ...fields, name: 'Robin', size: '2' } });
   assert.equal(booked.status, 303, await booked.clone().text());
   assert.match(await (await cf.ask(booked.headers.get('location'))).text(), /Robin/);
-  assert.match(await (await cf.ask(hers, { cookie: ana })).text(), /Robin/);
-  assert.doesNotMatch(await (await cf.ask(his, { cookie: ben })).text(), /Robin/);
+  assert.match(await (await cf.ask(`${hers}/sales`, { cookie: ana })).text(), /Robin/);
+  assert.doesNotMatch(await (await cf.ask(`${his}/sales`, { cookie: ben })).text(), /Robin/);
 });
 
 test('a demo survives sleeping, starts again and wipes itself', async () => {
@@ -129,4 +129,34 @@ test('swapping sides keeps the same demo', async () => {
   assert.equal(cookiesOf(back), 'side=guest');
   assert.match(await (await cf.ask('/tickets', { cookie: `${demo}; side=guest` })).text(), /Open mic/);
   assert.equal(cf.kept.size, 1);
+});
+
+test('a venue can be added online', async () => {
+  const cf = cloudflare();
+  const cookie = await cf.start();
+  assert.match(await (await cf.ask('/new-venue', { cookie })).text(), /New venue/);
+  const saved = await cf.ask('/new-venue', { cookie, body: { name: 'Scout hall', capacity: '80' } });
+  assert.equal(saved.status, 303);
+  assert.match(await (await cf.ask(saved.headers.get('location'), { cookie })).text(), /Scout hall is saved/);
+  assert.equal((await cf.ask('/new-venue')).headers.get('location'), '/', 'needs a demo first');
+});
+
+test('someone can buy a ticket online, and only part of their contact details is kept', async () => {
+  const cf = cloudflare();
+  const cookie = await cf.start();
+  const manage = await linkFor(cf, cookie, 'Supper club');
+  const guest = pathOf(await (await cf.ask(manage, { cookie })).text(), /value="(https:[^"]*\/e\/[^"]+)"/);
+  const page = await (await cf.ask(guest)).text();
+  const [, ticketId] = page.match(/name="ticket" value="(\d+)" data-cents="4500"/);
+  const [, question] = page.match(/name="(answer_\d+)"/);
+  const reply = await cf.ask(`${guest}/book`, { body: { name: 'Quinn', size: '1', ticket: ticketId, [question]: 'None', email: 'quinn.secret@example.com', phone: '0400 555 999' } });
+  assert.equal(reply.status, 303);
+  const order = reply.headers.get('location');
+  assert.match(order, /^\/o\/.*\.[0-9a-f]{20}$/);
+  const paid = await cf.ask(`${order}/pay`, { body: { x: '1' } });
+  assert.match(await (await cf.ask(paid.headers.get('location'))).text(), /\$45 paid/);
+  const [box] = [...cf.kept.values()];
+  const rows = JSON.stringify([...box.sql.exec('SELECT * FROM bookings').toArray(), ...box.sql.exec('SELECT * FROM orders').toArray()]);
+  assert.match(rows, /Quinn/);
+  assert.doesNotMatch(rows, /quinn\.secret|400 ?555 ?999/);
 });

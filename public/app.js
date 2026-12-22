@@ -19,6 +19,46 @@ for (const choice of document.querySelectorAll('[data-left]')) {
   update();
 }
 
+// Questions that belong to one ticket only show once it is picked. Typed answers stay if they change their mind.
+const asks = document.querySelectorAll('[data-for-ticket]');
+if (asks.length) {
+  const update = () => {
+    const picked = document.querySelector('[name=ticket]:checked')?.value;
+    for (const box of asks) box.hidden = box.disabled = box.dataset.forTicket !== picked;
+  };
+  for (const input of document.querySelectorAll('[data-for-ticket] [data-must]')) input.required = true;
+  for (const choice of document.querySelectorAll('[name=ticket]')) choice.addEventListener('change', update);
+  update();
+}
+
+for (const peek of document.querySelectorAll('[data-peek]')) {
+  peek.hidden = false;
+  const field = peek.parentElement.querySelector('[type=password]');
+  peek.firstChild.addEventListener('change', (event) => { field.type = event.target.checked ? 'text' : 'password'; });
+}
+
+// Paid tickets need somewhere to send them, and the button says what it will cost.
+const book = document.querySelector('[data-book]');
+if (book) {
+  const size = document.getElementById('size');
+  const box = document.querySelector('[data-paid]');
+  for (const input of box?.querySelectorAll('[data-must]') ?? []) input.required = true;
+  const update = () => {
+    const picked = document.querySelector('[name=ticket]:checked');
+    const cents = Number(picked?.dataset.cents ?? (size.dataset.cents || 0));
+    const choices = [...document.querySelectorAll('[name=ticket]')];
+    const paid = cents > 0 || (!picked && choices.length > 0 && choices.every((c) => c.dataset.cents > 0));
+    const total = cents * (Number(size.value) || 1);
+    if (box) box.hidden = box.disabled = !paid;
+    const logIn = paid && 'logIn' in book.dataset;
+    book.formNoValidate = logIn;
+    book.textContent = logIn ? 'Log in to buy' : cents ? `Continue to payment, $${(total / 100).toFixed(total % 100 ? 2 : 0)}` : paid ? 'Continue to payment' : 'Book my place';
+  };
+  book.form.addEventListener('input', update);
+  book.form.addEventListener('change', update);
+  update();
+}
+
 for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', async () => {
     const input = button.parentElement.querySelector('input:not([type=checkbox]), textarea');

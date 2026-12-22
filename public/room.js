@@ -1,5 +1,5 @@
 // The time slider: how many people could be in the room at each moment.
-import { minutes, wall, day, clock, hours as hoursOf, when, stretches, warnings } from './schedule.js';
+import { minutes, wall, day, clock, heldBack, hours as hoursOf, pools, when, stretches, warnings } from './schedule.js';
 
 const COLOURS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 const OTHER = '#8d7685';
@@ -21,12 +21,13 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-function sentence(warning, room) {
-  if (warning.kind === 'swap') return `At ${when(warning.start)}, up to ${people(warning.leaving)} leave just as ${warning.arriving} arrive. A 15 minute gap would ease the crush.`;
-  return `${when(warning.start)} ${warning.open ? 'onwards' : `to ${clock(warning.end)}`}: your tickets add up to ${warning.total}, but the room fits ${room}. Bookings stop at ${room}. To sell every ticket, take off ${warning.total - room} places or move a time.`;
+function sentence(warning) {
+  const { room, name, held } = warning;
+  if (warning.kind === 'swap') return `${name ? `${name}: at` : 'At'} ${when(warning.start)}, up to ${people(warning.leaving)} leave just as ${warning.arriving} arrive. A 15 minute gap would ease the crush.`;
+  return `${name ? `${name}, ` : ''}${when(warning.start)} ${warning.open ? 'onwards' : `to ${clock(warning.end)}`}: your tickets add up to ${warning.total}, but ${name ? 'it' : 'the room'} ${held ? `has ${room} left after the ${held} you hold back` : `fits ${room}`}. Bookings stop at ${room}. To sell every ticket, take off ${warning.total - room} places or move a time.`;
 }
 
-/** plan: { room, tickets: [{ name, places, times: [{ start, end, n }] }] }, where n is booked so far. */
+/** plan: { room, areas, holds, tickets: [{ name, area, places, times: [{ start, end, n }] }] }, where n is booked so far. */
 export function roomView(root, { showBooked = false } = {}) {
   const at = (name) => root.querySelector(`[data-room="${name}"]`);
   const slider = at('slider');
@@ -35,12 +36,23 @@ export function roomView(root, { showBooked = false } = {}) {
 
   const bookedAt = (time) => loads.reduce((sum, l) => sum + (l.start <= time && l.end > time ? l.booked : 0), 0);
 
+  const split = () => pools(plan.areas ?? [], plan.fits, plan.tickets, plan.holds);
+  const limitText = () => (plan.held ? `${plan.room} to book, ${plan.held} held back` : `Room fits ${plan.room}`);
+
+  /** How many could really be there: each area stops at its own limit. */
+  function limits(here) {
+    const all = split().map((p) => ({ ...p, total: here.reduce((n, l) => n + (p.tickets.includes(plan.tickets[l.ticket]) ? l.n : 0), 0) }));
+    return { most: all.reduce((n, p) => n + Math.min(p.total, p.room), 0), over: all.filter((p) => p.total > p.room) };
+  }
+
   function busiest(list = loads) {
     return stretches(list).reduce((best, s) => (s.total > best.total ? s : best), { total: 0, start: list[0].start });
   }
 
   function update(next) {
-    plan = next;
+    // From here on, plan.room is what can be booked. Held places are counted apart.
+    const held = heldBack(next.holds ?? []);
+    plan = { ...next, fits: next.room, held, room: next.room - held };
     loads = plan.tickets.flatMap((t, i) => t.times.map((time) => ({ start: time.start, end: time.end, open: time.open, n: t.places, booked: time.n ?? 0, ticket: i })));
     // Stay on the busiest moment until the organiser moves the slider themselves.
     const before = moved && wall(Number(slider.value));
@@ -51,8 +63,10 @@ export function roomView(root, { showBooked = false } = {}) {
     // With one session, every moment is the busiest.
     at('busiest').hidden = loads.length < 2;
 
-    const notes = warnings(plan.room, loads);
-    at('notes').replaceChildren(...notes.slice(0, 4).map((n) => el('li', { textContent: sentence(n, plan.room) })));
+    const notes = split()
+      .flatMap((p) => warnings(p.room, loads.filter((l) => p.tickets.includes(plan.tickets[l.ticket]))).map((n) => ({ ...n, name: p.name, room: p.room, held: p.held })))
+      .sort((a, b) => (a.start < b.start ? -1 : 1));
+    at('notes').replaceChildren(...notes.slice(0, 4).map((n) => el('li', { textContent: sentence(n) })));
     if (notes.length > 4) at('notes').append(el('li', { textContent: `And ${notes.length - 4} more like this.` }));
     if (loads.some((l) => l.open)) at('notes').append(el('li', { className: 'fine', textContent: 'With no end time, we count people as staying all night. Add a finish time to free up places for later sessions.' }));
     if (notes.length === 0) at('notes').append(el('li', { className: 'fine', textContent: 'Everything fits, even if every ticket is booked.' }));
@@ -98,13 +112,14 @@ export function roomView(root, { showBooked = false } = {}) {
       // Booked places sit at the bottom in solid colour, so their height is how full the room is.
       if (showBooked) for (const l of part.inside) bar(l, l.booked, 1);
       for (const l of part.inside) bar(l, showBooked ? l.n - l.booked : l.n, showBooked ? 0.25 : 1);
-      // What can't be sold is washed out above the room line.
-      if (sum > plan.room) picture.append(svg('rect', { x: x(part.from), y: y(sum), width: x(part.to) - x(part.from), height: y(plan.room) - y(sum), fill: '#fff', 'fill-opacity': '.68' }));
+      // What can't be sold is washed out at the top.
+      const { most } = limits(part.inside);
+      if (sum > most) picture.append(svg('rect', { x: x(part.from), y: y(sum), width: x(part.to) - x(part.from), height: y(most) - y(sum), fill: '#fff', 'fill-opacity': '.68' }));
     }
     picture.append(svg('path', { d: `M${EDGE} ${HEIGHT}H${width - EDGE}`, stroke: '#e6dce2' }));
     picture.append(svg('path', { d: `M${EDGE} ${y(plan.room)}H${width - EDGE}`, stroke: '#5f4655', 'stroke-width': 1.5, 'stroke-dasharray': '6 4' }));
     // A white edge keeps the words readable over the colours.
-    picture.append(svg('text', { x: EDGE + 4, y: y(plan.room) - 6, class: 'limit' }, `Room fits ${plan.room}`));
+    picture.append(svg('text', { x: EDGE + 4, y: y(plan.room) - 6, class: 'limit' }, limitText()));
 
     // Each ticket's name goes once, on its longest block that is tall enough.
     for (const [ticket, { name }] of plan.tickets.entries()) {
@@ -132,11 +147,11 @@ export function roomView(root, { showBooked = false } = {}) {
     const time = wall(Number(slider.value));
     const here = loads.filter((l) => l.start <= time && l.end > time);
     const total = here.reduce((n, l) => n + l.n, 0);
-    const most = Math.min(total, plan.room);
-    const over = total > plan.room;
+    const { most, over: full } = limits(here);
+    const over = full.length > 0;
     at('time').textContent = when(time);
     at('most').textContent = !here.length ? 'Nobody booked in' : showBooked ? `${bookedAt(time)} of ${most} booked` : `Up to ${people(most)}`;
-    at('detail').textContent = over ? `Tickets add up to ${total}. We stop at ${plan.room}.` : !here.length || showBooked ? `Room fits ${plan.room}` : total === plan.room ? 'That fills the room' : `Room for ${plan.room - total} more`;
+    at('detail').textContent = over ? full.map((p) => `${p.name ? `${p.name} tickets` : 'Tickets'} add up to ${p.total}. We stop at ${p.room}.`).join(' ') : !here.length || showBooked ? limitText() : total === plan.room ? (plan.held ? `That's everyone, with ${plan.held} held back` : 'That fills the room') : `Room for ${plan.room - total} more`;
     at('detail').className = over ? 'over' : 'soft';
     slider.setAttribute('aria-valuetext', `${when(time)}. ${at('most').textContent}. ${at('detail').textContent}`);
     // The dashboard lists its tickets itself.

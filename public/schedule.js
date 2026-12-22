@@ -50,6 +50,16 @@ export function stretches(loads) {
 export const peak = (loads, span = { start: '0', end: '9' }) =>
   stretches(loads).reduce((most, s) => (s.start < span.end && s.end > span.start ? Math.max(most, s.total) : most), 0);
 
+/** Places kept off sale, in one area or in the whole room. Holds are { what, area, places }. */
+export const heldBack = (holds, area) => holds.reduce((sum, h) => sum + (area === undefined || h.area === area ? h.places : 0), 0);
+export const holdsText = (holds) => holds.map((h) => `${h.what} ${h.places}${h.area ? ` (${h.area})` : ''}`).join(', ');
+
+/** Each area has its own limit, shared by the tickets in it. With no areas, the whole room is one. Held places come off first. */
+export const pools = (areas, room, tickets, holds = []) => (areas.length
+  ? areas.map((a) => ({ name: a.name, held: heldBack(holds, a.name), room: a.capacity - heldBack(holds, a.name), tickets: tickets.filter((t) => t.area === a.name) }))
+  : [{ name: '', held: heldBack(holds), room: room - heldBack(holds), tickets }]);
+export const areasText = (areas) => areas.map((a) => `${a.name} ${a.capacity}`).join(', ');
+
 /** Things worth telling the organiser, in time order. */
 export function warnings(room, loads) {
   const found = [];

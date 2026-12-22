@@ -2,8 +2,9 @@
 import './app.js';
 import './guests.js';
 import './places.js';
-import { finish, minutes, openFinish, wall } from './schedule.js';
+import { areasText, finish, heldBack, minutes, openFinish, wall } from './schedule.js';
 import { roomView } from './room.js';
+import { areaOptions, rowList } from './rows.js';
 
 const list = document.getElementById('tickets');
 const title = document.getElementById('title');
@@ -14,22 +15,41 @@ const view = roomView(room);
 const cards = () => [...list.querySelectorAll('[data-ticket]')];
 const timesOf = (card) => [...card.querySelectorAll('[data-time]')];
 const done = document.getElementById('done');
+const asksOf = (card) => [...card.querySelectorAll('[data-ticket-question]')];
+const ask1 = (box, name) => box.querySelector(`[data-ask="${name}"]`);
+const MOST = 5; // questions on one ticket
 const field = (box, name) => box.querySelector(`[data-field="${name}"]`);
+
+const areasField = document.getElementById('areas');
+let areas = JSON.parse(areasField.value);
+const holdsField = document.getElementById('holds');
+let holds = JSON.parse(holdsField.value); // what is held now: { what, area, places }
+let made = null; // the tickets we made from a venue's areas, and what they replaced
 
 let copied = null; // { card, places, times } from Copy
 let before = null; // the tickets as they were, for Undo
 
 function refresh() {
   const all = cards();
-  list.classList.toggle('single', all.length === 1);
+  list.classList.toggle('single', all.length === 1 && !areas.length);
+  list.classList.toggle('no-areas', !areas.length);
   all.forEach((card, i) => {
     card.querySelector('legend').textContent = `Ticket ${i + 1}`;
     field(card, 'ticket-id').name = `t${i}_id`;
     field(card, 'name').name = `t${i}_name`;
     field(card, 'places').name = `t${i}_places`;
-    field(card, 'places').required = all.length > 1;
+    field(card, 'places').required = all.length > 1 || areas.length > 0;
+    field(card, 'area').name = `t${i}_area`;
+    field(card, 'area').required = areas.length > 0;
     card.querySelector('[data-paste=other]').hidden = !copied || card === copied.card;
     card.querySelector('[data-paste=source]').hidden = card !== copied?.card;
+    card.querySelector('[data-tool=paste-questions]').hidden = !copied?.questions.length;
+    field(card, 'info').name = `t${i}_info`;
+    field(card, 'price').name = `t${i}_price`;
+    card.querySelector('[data-tool=info]').hidden = !card.querySelector('[data-info]').hidden;
+    const asks = asksOf(card);
+    asks.forEach((box, k) => { for (const part of ['id', 'text', 'required', 'door']) ask1(box, part).name = `t${i}_q${k}_${part}`; });
+    card.querySelector('[data-tool=question]').hidden = asks.length >= MOST;
     const times = timesOf(card);
     card.classList.toggle('one-time', times.length === 1);
     times.forEach((time, j) => { 
@@ -44,12 +64,13 @@ function refresh() {
   const tickets = all.map((card) => ({
     name: field(card, 'name').value.trim(),
     places: Math.floor(Number(field(card, 'places').value)) || 0,
+    area: field(card, 'area').value,
     times: timesOf(card).map((t) => ({ start: field(t, 'start').value.slice(0, 16), end: field(t, 'end').value, open: field(t, 'open').checked }))
       .filter((t) => t.start && (t.open || t.end)).map((t) => ({ start: t.start, open: t.open, end: t.open ? openFinish(t.start) : finish(t.start, t.end) })),
   }));
-  const ready = tickets.length > 1 && Number(capacity.value) > 0 && tickets.some((t) => t.times.length);
+  const ready = (tickets.length > 1 || areas.length > 0) && Number(capacity.value) > 0 && tickets.some((t) => t.times.length);
   room.hidden = !ready;
-  if (ready) view.update({ room: Math.floor(Number(capacity.value)), tickets });
+  if (ready) view.update({ room: Math.floor(Number(capacity.value)), areas, holds, tickets });
 }
 
 function copyTime(time, days) {
@@ -63,13 +84,18 @@ function copyTime(time, days) {
 
 const addTime = (card) => { const last = timesOf(card).at(-1); const copy = copyTime(last, 1); last.after(copy); return copy; };
 
-function addTicket(days, from = cards().at(-1), name = '') {
-  if (cards().length === 1) field(from, 'places').value = capacity.value;
+/** extras also copies the description and questions, for a ticket that is meant to be the same. */
+function addTicket(days, from = cards().at(-1), name = '', extras = false) {
+  if (cards().length === 1 && !areas.length) field(from, 'places').value = Number(capacity.value) - heldBack(holds);
   const copy = from.cloneNode(true);
   field(copy, 'ticket-id').value = '';
   field(copy, 'name').value = name;
   copy.toggleAttribute('data-follows', from.hasAttribute('data-follows') && name === title.value.trim() && name !== '');
   field(copy, 'places').value = field(from, 'places').value;
+  field(copy, 'area').value = field(from, 'area').value;
+  field(copy, 'info').value = extras ? field(from, 'info').value : '';
+  if (!extras) copy.querySelector('[data-info]').hidden = true;
+  for (const box of asksOf(copy)) if (extras) ask1(box, 'id').value = ''; else box.remove();
   timesOf(copy).forEach((time, i) => time.replaceWith(copyTime(timesOf(from)[i], days)));
   from.after(copy);
   return copy;
@@ -94,8 +120,8 @@ function say(text, snapshot = null) {
 }
 const snapshot = () => cards().map((card) => {
   const copy = card.cloneNode(true);
-  const values = [...card.querySelectorAll('input')];
-  copy.querySelectorAll('input').forEach((input, i) => { input.value = values[i].value; });
+  const values = [...card.querySelectorAll('input, select, textarea')];
+  copy.querySelectorAll('input, select, textarea').forEach((input, i) => { input.value = values[i].value; });
   return { card, copy };
 });
 
@@ -114,7 +140,7 @@ function pasteTimes(card) {
 const tools = {
   duplicate(card) {
     const name = nextName(field(card, 'name').value.trim());
-    const copy = addTicket(0, card, name);
+    const copy = addTicket(0, card, name, true);
     say(`Duplicated ${label(card)}. Change its name or time.`);
     refresh();
     const first = name ? field(copy, 'name') : field(timesOf(copy)[0], 'start');
@@ -122,7 +148,7 @@ const tools = {
     if (name) first.select();
   },
   copy(card) {
-    copied = { card, places: field(card, 'places').value, times: timesOf(card).map((t) => ({ start: field(t, 'start').value, end: field(t, 'end').value, open: field(t, 'open').checked })) };
+    copied = { card, questions: asksOf(card).map((box) => box.cloneNode(true)), places: field(card, 'places').value, times: timesOf(card).map((t) => ({ start: field(t, 'start').value, end: field(t, 'end').value, open: field(t, 'open').checked })) };
     say(`Copied ${label(card)}. Now paste onto another ticket.`);
     refresh();
   },
@@ -134,6 +160,39 @@ const tools = {
   'paste-times'(card) {
     say(`Pasted times onto ${label(card)}.`, snapshot());
     pasteTimes(card);
+    refresh();
+  },
+  info(card) {
+    card.querySelector('[data-info]').hidden = false;
+    refresh();
+    field(card, 'info').focus();
+  },
+  'drop-info'(card) {
+    say('Description removed.', snapshot());
+    field(card, 'info').value = '';
+    card.querySelector('[data-info]').hidden = true;
+    refresh();
+  },
+  question(card) {
+    const box = document.getElementById('ticket-question-row').content.firstElementChild.cloneNode(true);
+    card.querySelector('[data-asks]').append(box);
+    refresh();
+    ask1(box, 'text').focus();
+  },
+  'drop-question'(card, button) {
+    say('Question removed.', snapshot());
+    button.closest('[data-ticket-question]').remove();
+    refresh();
+  },
+  'paste-questions'(card) {
+    const has = new Set(asksOf(card).map((box) => ask1(box, 'text').value.trim().toLowerCase()));
+    const fresh = copied.questions.filter((box) => !has.has(ask1(box, 'text').value.trim().toLowerCase())).slice(0, MOST - has.size);
+    say(fresh.length ? `Pasted questions onto ${label(card)}.` : `${label(card)} already has those questions.`, fresh.length ? snapshot() : null);
+    for (const box of fresh) {
+      const copy = box.cloneNode(true);
+      ask1(copy, 'id').value = '';
+      card.querySelector('[data-asks]').append(copy);
+    }
     refresh();
   },
   'places-to-all'() {
@@ -160,7 +219,7 @@ function ask(card) {
   which.querySelector('button').focus();
 }
 function answer(card, choice) {
-  const added = choice === 'all' ? addTime(card) : timesOf(addTicket(1, card, field(card, 'name').value))[0];
+  const added = choice === 'all' ? addTime(card) : timesOf(addTicket(1, card, field(card, 'name').value, true))[0];
   refresh();
   field(added, 'start').focus();
 }
@@ -173,7 +232,7 @@ list.addEventListener('click', (e) => {
   const choice = e.target.dataset.which;
   if (!add && !remove && !tool && !choice) return;
   closeQuestion();
-  if (tool) { tools[tool](card); return; }
+  if (tool) { tools[tool](card, e.target); return; }
   if (add) { say(''); ask(card); return; }
   if (choice) { answer(card, choice); return; }
   if (!remove) return;
@@ -201,4 +260,77 @@ title.addEventListener('input', () => {
   refresh();
 });
 capacity.addEventListener('input', refresh);
+
+// ---- Areas, from a saved venue ----
+const typed = () => JSON.stringify(cards().map((card) => [...card.querySelectorAll('input, select, textarea')].map((i) => (i.type === 'checkbox' ? i.checked : i.value))));
+
+function showAreas() {
+  document.getElementById('room-limit').hidden = areas.length > 0;
+  const text = document.getElementById('area-list');
+  text.hidden = !areas.length;
+  text.textContent = areas.length ? `${areasText(areas)}. Fits ${areas.reduce((sum, a) => sum + a.capacity, 0)} in total.` : '';
+}
+function setAreas() {
+  closeQuestion();
+  // Tickets made from the last venue's areas go, unless someone has changed them since.
+  if (made && typed() === made.typed) list.replaceChildren(...made.from.map((b) => b.copy));
+  made = null;
+  areas = JSON.parse(areasField.value);
+  moveHolds();
+  for (const card of cards()) {
+    const pick = field(card, 'area');
+    // Remembered, so going to another venue and back doesn't move a ticket.
+    if (pick.value) card.dataset.area = pick.value;
+    const was = card.dataset.area;
+    const name = field(card, 'name').value.trim().toLowerCase();
+    areaOptions(pick, areas, (areas.find((a) => a.name === was) ?? areas.find((a) => a.name.toLowerCase() === name))?.name);
+  }
+  // A new event with one ticket gets one for each area. Anything more was set up on purpose, so it stays.
+  const fresh = areas.length > 0 && cards().length === 1 && !document.getElementById('event-form').hasAttribute('data-editing');
+  if (fresh) {
+    const from = snapshot();
+    areas.slice(1).forEach(() => addTicket(0));
+    cards().forEach((card, i) => {
+      card.removeAttribute('data-follows');
+      field(card, 'name').value = areas[i].name;
+      field(card, 'places').value = areas[i].capacity - heldBack(holds, areas[i].name);
+      field(card, 'area').value = areas[i].name;
+    });
+    refresh();
+    made = { from, typed: typed() };
+    say('Made a ticket for each area. Remove any you are not using.');
+  } else say('');
+  showAreas();
+  refresh();
+}
+areasField.addEventListener('input', setAreas);
+showAreas();
+
+// ---- Held back places ----
+const areaPick = (row) => row.querySelector('[data-part="area"]');
+const holdRows = rowList(document.getElementById('hold-list'), { changed: readHolds, made: (row, h) => areaOptions(areaPick(row), areas, h.area) });
+const typedHolds = () => holdRows.values().map((h) => ({ what: h.what, area: h.area, places: Math.floor(Number(h.places)) || 0, id: h.id }));
+
+function keepHolds() { holds = typedHolds(); holdsField.value = JSON.stringify(holds); }
+/** The areas have changed, so each held place needs one of the new ones. */
+function moveHolds() {
+  document.getElementById('holding').classList.toggle('no-areas', !areas.length);
+  for (const row of holdRows.rows()) areaOptions(areaPick(row), areas, areaPick(row).value);
+  keepHolds();
+}
+/** A ticket that had every place that was left keeps having every place that is left. */
+function readHolds() {
+  const next = typedHolds();
+  const untouched = made && typed() === made.typed;
+  for (const card of cards()) {
+    const area = areas.length ? field(card, 'area').value : '';
+    const size = areas.length ? areas.find((a) => a.name === area)?.capacity : Number(capacity.value);
+    const places = field(card, 'places');
+    if (size && Number(places.value) === size - heldBack(holds, area)) places.value = size - heldBack(next, area);
+  }
+  if (untouched) made.typed = typed();
+  keepHolds();
+  refresh();
+}
+holdsField.addEventListener('input', () => holdRows.set(JSON.parse(holdsField.value)));
 refresh();
