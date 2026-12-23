@@ -1,0 +1,10 @@
+{
+  "worktree": {
+    "baseRef": "head"
+  },
+  "subagentPromptCacheTtl": "1h",
+  "autoCompactWindow": 300000,
+  "env": {
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"
+  }
+}

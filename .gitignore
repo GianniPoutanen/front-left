@@ -3,3 +3,11 @@ data/
 .wrangler/
 .dev.vars
 *.key
+
+# Ravenseat (the queue's data, the agents' worktrees and local secrets)
+scripts/.queue/
+.claude/worktrees/
+.claude/settings.local.json
+.env
+.env.*
+!.env.example
