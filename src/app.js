@@ -118,7 +118,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
     const go = (to) => { res.writeHead(303, { ...HEADERS, ...cookies(), Location: to }); res.end(); };
     const need = (thing) => { if (!thing) throw new HttpError(404, 'We could not find that. Check the link is complete.'); return thing; };
     let wantsJson = false;
-    const strip = (body) => (demo ? body.replace(/<body[^>]*>/, (tag) => `${tag}<div class="demo"><span><strong>Demo.</strong> Everything here is made up.${online ? ' Please don\'t enter real details. It is wiped after 7 days.' : ''}</span>${req.url === '/' && me ? '<form method="post" action="/reset"><button>Start again</button></form>' : ''}</div>${side ? views.sideNav(side, req.url.split('?')[0]) : ''}`) : account && !/^\/d\//.test(req.url) ? body.replace(/<body[^>]*>/, (tag) => `${tag}${views.accountNav(store.eventsOf(account.organiser).length > 0, req.url.split('?')[0])}`) : body);
+    const strip = (body) => (demo ? body.replace(/<body[^>]*>/, (tag) => `${tag}<div class="demo"><span><strong>Demo.</strong> Everything here is made up.${online ? ' Please don\'t enter real details. It is wiped after 7 days.' : ''}</span>${req.url === '/' && me ? '<form method="post" action="/reset"><button>Start again</button></form>' : ''}</div>${side ? views.sideNav(side, req.url.split('?')[0]) : ''}`) : account && !/^\/[cd]\//.test(req.url) ? body.replace(/<body[^>]*>/, (tag) => `${tag}${views.accountNav(store.eventsOf(account.organiser).length > 0, req.url.split('?')[0])}`) : body);
     const showOrder = (id, error) => {
       const order = need(store.orderByToken(id));
       return order.status === 'paid' ? go(`/t/${order.booking_token}`) : send(error ? 422 : 200, views.checkout({ order, demo: Boolean(demo), paypal: Boolean(payments), error }), payments ? TO_PAYPAL : {});
@@ -396,10 +396,16 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
         case 'POST m/schedule': {
           const event = need(store.eventByManageToken(id));
           const query = Object.fromEntries(['t', 'day', 'by'].map((name) => [name, url.searchParams.get(name) ?? '']));
-          const show = (status, more) => send(status, views.schedule({ event, venue: store.venueOf(event), timetables: store.timetablesOf(event), today: wallClock(now()), ...query, ...more }));
+          const show = (status, more) => {
+            const timetables = store.timetablesOf(event);
+            const shown = { ...query, ...more };
+            const one = timetables.find((x) => String(x.id) === String(shown.t));
+            const crew = one && store.crewToken(event, one.id);
+            return send(status, views.schedule({ event, venue: store.venueOf(event), timetables, today: wallClock(now()), crewLink: crew && link(`/c/${crew}`), ...shown }));
+          };
           if (!isPost) return show(200);
           const values = await readForm(req);
-          const back = (t, day) => go(`/m/${id}/schedule?${new URLSearchParams(Object.entries({ t, day, by: values.by }).filter(([, v]) => v))}`);
+          const back = (t, day, hash = '') => go(`/m/${id}/schedule?${new URLSearchParams(Object.entries({ t, day, by: values.by }).filter(([, v]) => v))}${hash}`);
           const { t, day, entry } = values;
           try {
             switch (values.do) {
@@ -412,6 +418,9 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
               case 'drop': store.removeEntry(event, entry); return back(t, day);
               case 'drop-alike': store.removeEntry(event, entry, true); return back(t, day);
               case 'tick': store.tickEntry(event, entry, values.done === '1'); return back(t, day);
+              case 'crew-make': store.makeCrewLink(event, t); return back(t, day, '#crew');
+              case 'crew-new': store.renewCrewLink(event, t); return back(t, day, '#crew');
+              case 'crew-off': store.endCrewLink(event, t); return back(t, day, '#crew');
               default: return need(null);
             }
           } catch (error) {
@@ -622,6 +631,21 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
           } catch (error) {
             if (!(error instanceof Problem)) throw error;
             return send(422, views.ticket({ booking: need(store.bookingByToken(id)), link: link(`/t/${id}`), error: error.message }));
+          }
+        }
+
+        // One timetable, for crew without an account. A link that was replaced or turned off is simply not found.
+        case 'GET c':
+          return send(200, views.crew({ ...need(store.crewView(id)), path: `/c/${id}`, today: wallClock(now()), day: url.searchParams.get('day') }));
+        case 'POST c/tick': {
+          const seen = need(store.crewView(id));
+          const { entry, done, day } = await readForm(req);
+          try {
+            store.crewTick(seen, entry, done === '1');
+            return go(`/c/${id}${day ? `?${new URLSearchParams({ day })}` : ''}`);
+          } catch (error) {
+            if (!(error instanceof Problem)) throw error;
+            return send(422, views.crew({ ...seen, path: `/c/${id}`, today: wallClock(now()), day, error: error.message }));
           }
         }
 

@@ -1872,3 +1872,153 @@ test('timetable pages work, and stay with their own event and owner', async () =
   }
   assert.equal((await save({ do: 'nonsense' })).status, 404);
 });
+
+// ---- Crew links ----
+/** An event with a cleaning timetable, reached the way its organiser would. */
+async function crewed(ticks = '1') {
+  const mine = (await post('/new/trivia', { ...details, ...formTimes, title: 'Harvest <i>Night</i>' })).headers.get('location').split('?')[0];
+  const event = store.eventByManageToken(mine.split('/')[2]);
+  const t = store.addTimetable(event, { name: 'Cleaning', area: 'Toilets', ticks });
+  store.addEntries(event, t, { title: 'Mop <b>floors</b>', note: 'Block A', start: '20:00', end: '20:30', days: [SAT] });
+  const save = (body) => post(`${mine}/schedule`, { t, day: SAT, ...body });
+  const page = async () => (await get(`${mine}/schedule?t=${t}&day=${SAT}`)).text();
+  const crewLink = async () => (await page()).match(/value="http[^"]*(\/c\/[\w.-]+)"/)?.[1];
+  return { mine, event, t, save, page, crewLink, entry: inside(event, t).entries[0].id };
+}
+const anyone = { cookie: '' };
+
+test('crew can tick off one timetable from a private link, without an account', async () => {
+  const { t, event, save, page, crewLink, entry } = await crewed();
+  assert.equal(await crewLink(), undefined, 'it starts off');
+  assert.equal((await save({ do: 'crew-make' })).status, 303);
+  const link = await crewLink();
+  assert.match(link, /^\/c\/[\w-]{24}$/);
+  await save({ do: 'crew-make' });
+  assert.equal(await crewLink(), link, 'a second press, or an old tab, keeps the link already given out');
+
+  const shown = await get(`${link}?day=${SAT}`, anyone);
+  assert.equal(shown.status, 200);
+  assert.match(shown.headers.get('content-security-policy'), /script-src 'self';/);
+  const text = await shown.text();
+  assert.match(text, /Harvest &lt;i&gt;Night&lt;\/i&gt;[\s\S]*Cleaning[\s\S]*Toilets[\s\S]*aria-label="Days"[\s\S]*8:00 pm to 8:30 pm[\s\S]*aria-checked="false"[\s\S]*Mop &lt;b&gt;floors&lt;\/b&gt;[\s\S]*Block A/);
+  assert.doesNotMatch(text, /<script(?! type="module" src=)|<style| style=| on\w+=/);
+  assert.doesNotMatch(text, /name="title"|name="note"|value="(edit|drop|add|remove|copy|change)"/, 'nothing to change it with');
+
+  const ticked = await post(`${link}/tick`, { entry, done: '1', day: SAT }, anyone);
+  assert.equal(ticked.status, 303);
+  assert.equal(ticked.headers.get('location'), `${link}?day=${SAT}`);
+  assert.equal(inside(event, t).entries[0].done, true);
+  assert.match(await page(), /aria-checked="true"/, 'the organiser sees it');
+  await post(`${link}/tick`, { entry, done: '0', day: SAT }, anyone);
+  assert.equal(inside(event, t).entries[0].done, false);
+
+  const before = clock;
+  clock = new Date(2027, 1, 20, 21, 0);
+  try { assert.match(await (await get(link, anyone)).text(), /Not done yet/); } finally { clock = before; }
+  // Odd days just show the usual page.
+  for (const day of ['nope', '%00', '2027-13-45']) assert.equal((await get(`${link}?day=${day}`, anyone)).status, 200, day);
+});
+
+test('a crew link only reaches its own timetable', async () => {
+  const mine = await crewed(), other = await crewed();
+  await mine.save({ do: 'crew-make' });
+  const link = await mine.crewLink();
+  const beside = store.addTimetable(mine.event, { name: 'Safety', area: '', ticks: '1' });
+  store.addEntries(mine.event, beside, { title: 'Exits', start: '18:00', days: [SAT] });
+  const next = inside(mine.event, beside).entries[0].id;
+  for (const entry of [next, other.entry, '999999', '', 'x']) {
+    const reply = await post(`${link}/tick`, { entry, done: '1', day: SAT }, anyone);
+    assert.equal(reply.status, 422, String(entry));
+    assert.match(await reply.text(), /That entry has gone/);
+  }
+  assert.equal(inside(mine.event, beside).entries[0].done, false);
+  assert.equal(inside(other.event, other.t).entries[0].done, false);
+  // Nothing else can be done from it.
+  for (const path of ['', '/schedule', '/edit', '/open']) assert.equal((await post(link + path, { do: 'drop', entry: mine.entry, t: mine.t }, anyone)).status, 404, path);
+  const token = link.split('/')[2];
+  for (const area of ['m', 'd', 'e', 't', 'p']) assert.equal((await get(`/${area}/${token}`, anyone)).status, 404, area);
+  assert.equal((await post(`${link}/tick`, { entry: mine.entry, done: '1' }, { ...anyone, origin: 'https://evil.example' })).status, 403);
+  // Another event can't make, replace or turn off this link.
+  for (const what of ['crew-make', 'crew-new', 'crew-off']) assert.equal((await post(`${other.mine}/schedule`, { do: what, t: mine.t })).status, 422, what);
+  assert.equal(await mine.crewLink(), link);
+});
+
+test('replaced, turned off and deleted crew links stop at once', async () => {
+  const { event, t, entry, save, crewLink } = await crewed();
+  await save({ do: 'crew-make' });
+  const first = await crewLink();
+  await save({ do: 'crew-new' });
+  const second = await crewLink();
+  assert.notEqual(first, second);
+  const unknown = await (await get('/c/made-up', anyone)).text();
+  const gone = async (link) => {
+    const reply = await get(link, anyone);
+    assert.equal(reply.status, 404);
+    assert.equal(await reply.text(), unknown, 'every link that fails looks the same');
+    assert.equal((await post(`${link}/tick`, { entry, done: '1' }, anyone)).status, 404);
+  };
+  await gone(first);
+  assert.equal((await get(second, anyone)).status, 200);
+  const copy = store.copyTimetable(event, t);
+  assert.equal(store.crewToken(event, copy), '', 'a copy starts without a link');
+  await save({ do: 'crew-off' });
+  assert.equal(await crewLink(), undefined);
+  await gone(second);
+  await gone('/c/');
+  await save({ do: 'crew-new' });
+  assert.equal(await crewLink(), undefined, 'an old tab cannot turn it back on');
+  await save({ do: 'crew-make' });
+  const third = await crewLink();
+  await save({ do: 'remove' });
+  await gone(third);
+  assert.equal(inside(event, t), undefined);
+});
+
+test('a crew page gives away nothing private', async () => {
+  const { mine, event, save, crewLink } = await crewed();
+  await post(`${mine}/venue`, { c0_job: 'Caretaker', c0_person: 'Vera Venue', c0_reach: '0400 111 222', notes: 'Alarm 9911' });
+  assert.match(await (await get(`${mine}/venue`)).text(), /Vera Venue/);
+  store.setOpen(event, true);
+  const guest = store.book(event.slug, { name: 'Greta Guest', size: 3 });
+  const secret = store.addTimetable(event, { name: 'Money run', area: 'Back office', ticks: '1' });
+  store.addEntries(event, secret, { title: 'Empty the till', start: '09:00', other: '2027-03-09' });
+  await save({ do: 'crew-make' });
+  const link = await crewLink();
+  for (const headers of [anyone, {}]) {
+    const text = await (await get(link, headers)).text();
+    for (const hidden of ['Greta', 'Vera', 'Caretaker', '0400 111', 'Alarm', 'Money run', 'Back office', 'Empty the till', '2027-03-09', 'booked', 'Bowls club', event.slug, event.manage_token, event.door_token, guest.token]) assert.ok(!text.includes(hidden), hidden);
+    assert.doesNotMatch(text, /href="\/(m|e|d|t|me|account)\b/);
+  }
+});
+
+test('a crew link to a timetable without ticks is only for reading', async () => {
+  const { event, t, entry, save, crewLink } = await crewed('');
+  await save({ do: 'crew-make' });
+  const link = await crewLink();
+  const text = await (await get(link, anyone)).text();
+  assert.match(text, /Mop/);
+  assert.doesNotMatch(text, /<form|role="checkbox"|Not done yet/);
+  const reply = await post(`${link}/tick`, { entry, done: '1', day: SAT }, anyone);
+  assert.equal(reply.status, 422);
+  assert.match(await reply.text(), /only for reading/);
+  store.changeTimetable(event, t, { name: 'Cleaning', area: 'Toilets', ticks: '1' });
+  assert.equal(inside(event, t).entries[0].done, false);
+});
+
+test('timetables made before crew links still open, with their links off', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'crew-')), 'app.db');
+  const options = { key: newKey() };
+  const old = openStore(file, () => clock, options);
+  const event = old.createEvent('trivia', { ...details, tickets: [ticket('', '', at('19:00', '22:00'))] });
+  const t = old.addTimetable(event, { name: 'Cleaning', ticks: '1' });
+  old.close();
+  const db = new DatabaseSync(file);
+  db.exec('DROP INDEX timetables_by_crew; ALTER TABLE timetables DROP COLUMN crew_token');
+  db.close();
+  const again = openStore(file, () => clock, options);
+  assert.equal(again.timetablesOf(event)[0].name, 'Cleaning');
+  assert.equal(again.crewToken(event, t), '');
+  again.makeCrewLink(event, t);
+  assert.equal(again.crewView(again.crewToken(event, t)).timetable.id, t);
+  again.close();
+});

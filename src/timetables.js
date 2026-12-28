@@ -25,7 +25,7 @@ export function daysOf(event, timetables) {
   return [...all].sort().map((date) => ({ date, name: dayName(date), what: on.has(date) ? '' : date < first ? 'Before' : date > last ? 'After' : 'Between' }));
 }
 
-export function createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, Problem }) {
+export function createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, token, eventById, Problem }) {
   db.exec(`CREATE TABLE IF NOT EXISTS timetables (
       id INTEGER PRIMARY KEY,
       event_id INTEGER NOT NULL REFERENCES events(id),
@@ -46,6 +46,9 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
       done INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS entries_by_timetable ON timetable_entries(timetable_id);`);
+  // Empty means the crew link is off.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('timetables') WHERE name = 'crew_token'").get()) db.exec("ALTER TABLE timetables ADD COLUMN crew_token TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS timetables_by_crew ON timetables(crew_token) WHERE crew_token <> ''");
 
   function timetablesOf(event) {
     const time = wallClock(now());
@@ -177,7 +180,30 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
     else db.prepare('DELETE FROM timetable_entries WHERE id = ?').run(old.id);
   };
 
-  return { timetablesOf, addTimetable, changeTimetable, copyTimetable, removeTimetable, addEntries, changeEntry, tickEntry, removeEntry };
+  // The crew link is kept out of timetablesOf, so no other page can show it by accident.
+  const crewToken = (event, id) => need(event, id).crew_token;
+  const setCrew = (id, value) => { db.prepare('UPDATE timetables SET crew_token = ? WHERE id = ?').run(value, id); };
+  /** Keeps a link that is already on, so an old tab can't cut off crew who have it. */
+  const makeCrewLink = (event, id) => { const old = need(event, id); if (!old.crew_token) setCrew(old.id, token()); };
+  /** The old link stops working at once. One that was turned off stays off. */
+  const renewCrewLink = (event, id) => { const old = need(event, id); if (old.crew_token) setCrew(old.id, token()); };
+  const endCrewLink = (event, id) => setCrew(need(event, id).id, '');
+  /** What a crew link opens: one timetable, and only the parts of its event that crew may see. */
+  function crewView(value) {
+    const found = value && db.prepare('SELECT id, event_id FROM timetables WHERE crew_token = ?').get(String(value));
+    if (!found) return null;
+    const event = eventById(found.event_id);
+    const timetable = timetablesOf(event).find((t) => t.id === found.id);
+    return { title: event.title, template: event.template, timetable, days: daysOf(event, [timetable]) };
+  }
+  function crewTick({ timetable }, id, done) {
+    if (!timetable.ticks) throw new Problem('This timetable is only for reading, so there is nothing to tick off.');
+    const entry = timetable.entries.find((e) => String(e.id) === String(id));
+    if (!entry) throw new Problem('That entry has gone. Someone may have removed it.');
+    db.prepare('UPDATE timetable_entries SET done = ? WHERE id = ? AND timetable_id = ?').run(done ? 1 : 0, entry.id, timetable.id);
+  }
+
+  return { crewToken, makeCrewLink, renewCrewLink, endCrewLink, crewView, crewTick, timetablesOf, addTimetable, changeTimetable, copyTimetable, removeTimetable, addEntries, changeEntry, tickEntry, removeEntry };
 }
 
 export const entryTime = (e) => (e.end ? `${clock(e.start)} to ${clock(e.end)}` : clock(e.start));

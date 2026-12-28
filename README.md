@@ -40,7 +40,7 @@ Each event's dashboard leads to a page for each part of running it.
 **Needed to go live, and working now**
 
 1. Tickets & Passes: ticket types, places, and how full the room gets
-2. Calendar & Schedule: a tab for each day, with ticket times and your own timetables. Make one for each stage, area or job, repeat entries through the day, and tick jobs off
+2. Calendar & Schedule: a tab for each day, with ticket times and your own timetables. Make one for each stage, area or job, repeat entries through the day, and tick jobs off. Each timetable can have a private link for crew
 3. Venue & Floor Plan: details, contact and access (no floor plan yet)
 4. Checklist & Planning
 5. Wristbands & Access: the door list and its link (no wristbands yet)
@@ -123,10 +123,11 @@ Google gets the guest's name, how many people, the ticket type and the event's d
 
 ## Links
 
-Each event has two links that anyone can use if they have them:
+Each event has links that anyone can use if they have them:
 
 - **Guest link:** book places
 - **Door link:** see the guest list and let people in, so only share it with helpers
+- **Crew link:** see one timetable and, if it uses ticks, tick its jobs off. It can't change anything else or show other timetables. Links start off. On a timetable's page, the organiser can make one, replace it or turn it off, and an old link stops working at once
 
 A free ticket's link opens it for anyone who has it. A paid ticket only opens for the account that bought it. An event's dashboard and a saved venue also have addresses, but they only open for the organiser who owns them, once they are logged in.
 

@@ -1068,7 +1068,7 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
     });
   }
 
-  const timetables = createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, Problem });
+  const timetables = createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, token, eventById, Problem });
 
   return { ...timetables, createEvent, updateEvent, setOpen, preview, eventBySlug, eventByManageToken, eventByDoorToken, book, bookingByToken, handBack, firstPerson, newPerson, keepTicket, hasTicket, ticketsFor, whatsOn, guests, doorList, organiserByToken, firstOrganiser, newOrganiser, eventsOf, placesOf, adopt, joinOrganisers, renewOrganiser, venueOf, saveVenue, placeByToken, savePlace, createPlace, updatePlace, switchPlace, removePlace, addTask, setTask, removeTask, setArrived, addWalkIn, isLocked, readEmail, accountByEmail, createAccount, startSession, accountBySession, endSession, endOtherSessions, changePassword, setRecovery, orderByToken, completeOrder, cancelOrder, paymentOf, setPayment, unsettled, looseMoney, paypalFor, setPayPal, forgetOld, heldPlaces, addHeld, removeHeld, newKey: token, close: () => db.close() };
 }
