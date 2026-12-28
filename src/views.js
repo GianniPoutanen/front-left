@@ -460,7 +460,7 @@ export function sales({ event, guests, loose = [] }) {
 ${event.tickets.some((t) => t.cents > 0) && html`<div class="split"><strong class="huge money">${dollars(taken)}</strong><span class="soft">in ticket sales${guests.some(isTest) ? ', including tests with no real money' : ''}</span></div>`}
 ${loose.length > 0 && html`<section class="note stack tight"><h2>Payments to check</h2><ul class="list">${loose.map((o) => html`<li><strong>${o.name}, ${dollars(o.cents)}</strong><br>${o.waiting ? "PayPal is holding this payment. Log in to PayPal to see why. Their places are held until it's sorted." : 'This arrived after the places had gone, so they have no ticket. Send it back in PayPal.'}</li>`)}</ul></section>`}
 <section class="panel stack tight"><h2>By ticket</h2>${event.tickets.map((t) => html`<div class="stack tight"><div class="split"><strong>${t.name || event.title}</strong><span>${t.booked} of ${t.places}</span></div><progress max="${t.places}" value="${t.booked}" aria-label="${t.name || event.title} places taken"></progress></div>`)}</section>
-<section class="panel stack tight" id="guests"><h2>Who is coming</h2>${guests.length === 0 ? html`<p class="soft">Your first booking will show up here.</p>` : html`<ul class="list">${guests.map((g) => html`<li class="row"><span><strong>${g.name}</strong>${answerLines(g.answers)}${g.hold_id && html`<small>${event.holds.find((h) => h.id === g.hold_id)?.what}</small>`}${many && html`<small>${ticketName(event, g.ticket_id)}</small>`}${g.cents > 0 && html`<small>${dollars(g.cents)} paid${g.email && `, ${g.email}`}</small>${g.receipt && html`<small>Receipt ${g.receipt}</small>`}`}</span><span>${people(g.size)}</span></li>`)}</ul>`}${guests.some((g) => g.email) && html`<p class="soft">We hide most of each email, so nobody can take your guests' details from this page.</p>`}</section>`);
+<section class="panel stack tight" id="guests"><h2>Who is coming</h2>${guests.length === 0 ? html`<p class="soft">Your first booking will show up here.</p>` : html`<ul class="list">${guests.map((g) => html`<li class="row"><span><strong>${g.name}</strong>${answerLines(g.answers)}${g.hold_id && html`<small>${event.holds.find((h) => h.id === g.hold_id)?.what}</small>`}${many && html`<small>${ticketName(event, g.ticket_id)}</small>`}${g.cents > 0 && html`<small>${dollars(g.cents)} paid${g.paid_by && ` by ${g.paid_by}`}${g.email && `, ${g.email}`}</small>${g.receipt && html`<small>Receipt ${g.receipt}</small>`}`}</span><span>${people(g.size)}</span></li>`)}</ul>`}${guests.some((g) => g.email) && html`<p class="soft">We hide most of each email, so nobody can take your guests' details from this page.</p>`}</section>`);
 }
 
 /** The way in to the demo. Nothing real is checked, so there is no password to type. */
@@ -571,13 +571,14 @@ export const whatsOn = ({ person, events }) => page("What's on", html`<main clas
 ${events.length > 0 ? html`<div class="stack tight">${events.map((e) => show(e, `/e/${e.slug}`, e.left < 1 ? 'Full' : e.left <= 10 ? `${places(e.left)} left` : priceFrom(e)))}</div>` : html`<p class="note">Nothing is open for bookings right now.</p>`}
 </main>`);
 
-export function yourTickets({ tickets, real }) {
+export function yourTickets({ tickets, passed = [], real }) {
   const past = tickets.filter((b) => b.event.finished);
   const coming = tickets.filter((b) => !b.event.finished);
   const row = (b) => show(b.event, `/t/${b.token}`, people(b.size));
   return page('Your tickets', html`<main class="stack">
 <h1>Your tickets</h1>
 ${coming.length > 0 ? html`<div class="stack tight">${coming.map(row)}</div>` : html`<p class="note">${real ? "No tickets yet. Book while you're logged in, or open a ticket link you already have and keep it here." : html`No tickets yet. <a href="/">See what's on</a>`}</p>`}
+${passed.length > 0 && html`<section class="stack tight"><h2>Passed on</h2>${passed.map((p) => show(p.event, `/t/${p.token}`, 'Now with a friend'))}</section>`}
 ${past.length > 0 && html`<section class="stack tight"><h2>Where you've been</h2>${past.map(row)}</section>`}
 </main>`);
 }
@@ -600,7 +601,7 @@ const answerField = (q, values, must) => html`<div class="stack tight"><label fo
 /** preview is the dashboard to go back to. It shows the same page, but nothing can be booked from it. */
 const testNote = html`<p class="note"><strong>This is a test.</strong> No real money moves, so don't pay with a real card.</p>`;
 /** Agreed rules for paid tickets. Shown before anyone pays. */
-const refundRules = (open) => html`<details class="note" ${open && html`open`}><summary>If plans change</summary><ul><li>If the organiser cancels or moves it, you can have all your money back.</li><li>If you change your mind more than 7 days before, you get your money back, less the card fee.</li><li>After that, you get it back if someone else takes your place.</li></ul></details>`;
+const refundRules = (open) => html`<details class="note" ${open && html`open`}><summary>If plans change</summary><ul><li>If the organiser cancels or moves it, you can have all your money back.</li><li>If you change your mind more than 7 days before, you get your money back, less the card fee.</li><li>After that, you get it back if someone else takes your place.</li><li>You can pass it to a friend for free any time before it's used. Any refund still goes to whoever paid.</li></ul></details>`;
 
 export function eventPage({ event, values, error, key, preview, person, logIn, test }) {
   const look = lookOf(event);
@@ -662,7 +663,39 @@ ${demo ? html`<section class="note stack tight"><strong>This payment is pretend<
 </main>`, { tone: look.id });
 }
 
-export function ticket({ booking, error, link, kept, account, login, wallet, pass }) {
+const REFUND = 'Any refund goes to whoever paid for it.';
+/** Lets a guest hand their whole ticket to a friend, with a link they send themselves. */
+const passPanel = ({ token, size, cents }, friendLink, wallet) => html`<details class="note pass" id="pass" ${friendLink && html`open`}><summary>Pass to a friend</summary><div class="stack tight">
+${friendLink ? html`<p>Send this link to your friend yourself. It works once, and the ticket stays yours until they accept.</p>${copyBox('Link for your friend', friendLink)}
+<form method="post" action="/t/${token}/unpass" data-once><button class="button">Cancel this link</button></form>
+<form method="post" action="/t/${token}/pass" class="stack tight" data-once><button class="button">Make a new link</button><span class="soft">A new link ends this one.</span></form>` : html`<p>Can't come? Give ${size > 1 ? `all ${size} places` : 'your place'} to a friend for free. We'll make a link for you to send them.</p>
+<form method="post" action="/t/${token}/pass" data-once><button class="button">Make a link</button></form>`}
+<p class="soft">They see your name and the event's details, but not your answers or contact details. Once they accept, this ticket stops working for you.${wallet && ' So does any Google Wallet pass you saved, because the door goes by name.'}${cents > 0 && ` ${REFUND}`}</p></div></details>`;
+
+/** Where a friend looks at a ticket and accepts it. */
+export function friend({ pass, values, error, key, logIn, demo }) {
+  const { event } = pass;
+  const to = `/t/${pass.token}/friend`;
+  return page(`A ticket for you, ${event.title}`, html`<main class="stack">
+<h1>${pass.from} has a ticket for you</h1>
+${problem(error)}
+<section class="ticket"><strong class="huge">${people(pass.size)}</strong><hr><h2>${event.title}</h2>${pass.name && html`<strong>${pass.name}</strong>`}${pass.times.map((t) => html`<span>${spanText(t)}</span>`)}<span>${event.place}</span></section>
+<p>It's free to accept, and it becomes your ticket.${pass.size > 1 && ` All ${pass.size} places come with it.`}${pass.paid && ` ${REFUND}`}</p>
+${logIn ? html`<section class="note stack tight"><h2>Log in to accept</h2>${demo ? html`<p>This ticket is kept in an account. Log in as a guest, then open this link again.</p><a class="main" href="/">Go to the login</a>` : html`<p>This ticket is kept in an account, so nobody else can open it. We'll bring you back here.</p><a class="main" href="/login?as=guest&next=${to}">Log in</a><a class="button" href="/signup?as=guest&next=${to}">Create an account</a>`}</section>` : html`<form method="post" action="${to}" class="stack" data-once>
+<div class="stack tight"><label for="name"><strong>Your name</strong></label><input class="field" id="name" name="name" value="${values.name}" autocomplete="name" maxlength="80" required></div>
+${pass.questions.map((q) => answerField(q, values, q.required))}
+<p class="soft">Only the organiser and their helpers see your name${pass.questions.length > 0 && ' and answers'}. ${pass.from} doesn't.</p>
+<input type="hidden" name="key" value="${key}"><button class="main">Accept the ticket</button></form>`}
+${brand}
+</main>`, { tone: lookOf(event).id });
+}
+
+export const passEnded = (pass) => page('Link ended', html`<main class="stack"><h1>${pass?.used ? 'This link has been used' : "This link doesn't work"}</h1><p>${pass?.used ? 'Someone has already accepted this ticket. If that was you, open the ticket page you saved.' : pass ? pass.problem : 'It may have been cancelled or replaced. Ask your friend for a new one.'}</p>${brand}</main>`);
+
+/** What the first guest finds at their old link. Nothing about the friend is on it. */
+export const passedOn = ({ event, cents, receipt }) => page('Passed on', html`<main class="stack"><h1>You passed this ticket on</h1><p>Your ticket for ${event.title} now belongs to a friend, so this link doesn't open it any more. You don't need to do anything else.</p>${cents > 0 && html`<p><strong>You paid ${dollars(cents)}${isTest({ receipt }) && ', as a test'}.</strong> Any refund goes to you.${receipt && html`<br><span class="soft">Receipt number ${receipt}</span>`}</p>`}${brand}</main>`, { tone: lookOf(event).id });
+
+export function ticket({ booking, error, link, kept, account, login, wallet, pass, canPass, friendLink }) {
   const { event } = booking;
   const look = lookOf(event);
   if (booking.cancelled) return page('Ticket cancelled', html`<main class="stack"><h1>This ticket was cancelled</h1><p>The organiser took ${booking.name} off the list for ${event.title}.</p>${event.contact && html`<p>Think that's a mistake? Contact them: <strong>${contactLink(event.contact)}</strong></p>`}</main>`, { tone: look.id });
@@ -680,7 +713,8 @@ ${(event.after_info || event.contact) && html`<section class="note stack tight">
 ${aboutText(event.about)}
 ${accessInfo(event)}
 <div class="stack tight">${kept ? html`<strong>This is saved in <a href="/tickets">your tickets</a></strong><span>${booking.cents > 0 && account ? 'Only you can open this link, once you are logged in.' : 'To show it on another phone, use this link.'}</span>` : html`<strong>${booking.cents > 0 ? 'Save this page' : 'Save this page to change your booking'}</strong><span>We don't send emails yet, so this link is your ticket.</span>`}${copyBox('Your ticket link', link)}${account && !kept && html`<form method="post" action="/t/${booking.token}/keep"><button class="button">Keep it in my tickets</button></form>`}${login && html`<p class="soft"><a href="/login?as=guest&next=/t/${booking.token}">Log in</a> to keep it with your other tickets.</p>`}</div>
-${booking.cents > 0 && html`${refundRules()}<p class="soft">To ask for your money back, contact the organiser.</p>`}
+${canPass && passPanel(booking, friendLink, wallet)}
+${booking.cents > 0 && (booking.passed ? html`<p class="soft">This ticket was passed on. ${REFUND}</p>` : html`${refundRules()}<p class="soft">To ask for your money back, contact the organiser.</p>`)}
 ${booking.arrived === 0 && booking.cents === 0 && html`<details class="note"><summary>Can't come?</summary><form method="post" action="/t/${booking.token}/handback" class="stack tight" data-once><input type="hidden" name="from" value="${booking.size}">
 ${booking.size > 1 ? html`<label for="count">How many places are you handing back?</label><select class="field" id="count" name="count">${Array.from({ length: booking.size }, (_, i) => booking.size - i).map((n) => html`<option value="${n}">${n === booking.size ? `All ${n}` : n}</option>`)}</select>` : html`<input type="hidden" name="count" value="1"><span>This frees your place for someone else.</span>`}
 <button class="button">Hand back</button></form></details>`}

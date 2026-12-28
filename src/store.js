@@ -222,6 +222,25 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
   if (!db.prepare("SELECT 1 FROM pragma_table_info('orders') WHERE name = 'paypal_id'").get()) db.exec("ALTER TABLE orders ADD COLUMN paypal_id TEXT NOT NULL DEFAULT ''; ALTER TABLE orders ADD COLUMN pay_state TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("SELECT 1 FROM pragma_table_info('bookings') WHERE name = 'receipt'").get()) db.exec("ALTER TABLE bookings ADD COLUMN receipt TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'paypal'").get()) db.exec("ALTER TABLE accounts ADD COLUMN paypal TEXT NOT NULL DEFAULT ''");
+  // A link that hands a ticket to a friend. Until someone accepts, only the first four are filled in, and a booking has at most one.
+  // old_token is the address the ticket had before. The first guest's name stays, so the organiser can find who paid.
+  db.exec(`CREATE TABLE IF NOT EXISTS passes (
+      id INTEGER PRIMARY KEY,
+      booking_id INTEGER NOT NULL REFERENCES bookings(id),
+      token TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      from_name TEXT,
+      old_token TEXT UNIQUE,
+      new_token TEXT,
+      form_key TEXT
+    );
+    CREATE INDEX IF NOT EXISTS passes_by_booking ON passes(booking_id);
+    -- Whose accounts the ticket left, so they can see where it went.
+    CREATE TABLE IF NOT EXISTS passed_tickets (
+      person_id INTEGER NOT NULL REFERENCES people(id),
+      pass_id INTEGER NOT NULL REFERENCES passes(id),
+      PRIMARY KEY (person_id, pass_id)
+    );`);
   // There used to be one contact, in person and reach. Those now follow the first one in the list.
   for (const table of ['venues', 'places']) {
     if (db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = 'contacts'`).get()) continue;
@@ -866,6 +885,13 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
 
   const placesLeft = (n) => (n <= 0 ? 'Sorry, it just filled up.' : n === 1 ? 'Only 1 place is left.' : `Only ${n} places are left.`);
 
+  function takeAnswers(questions, given) {
+    const answers = questions.map((q) => ({ id: q.id, text: q.text, required: q.required, answer: clean(given?.[q.id], 200) }));
+    const missed = answers.find((q) => q.required && !q.answer);
+    if (missed) throw new Problem(`Please answer "${missed.text}".`);
+    return answers.filter((q) => q.answer);
+  }
+
   /** person is whose account a paid ticket goes into. */
   function book(slug, input, person = null) {
     const name = clean(input.name, 80);
@@ -878,7 +904,11 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
       if (!event) return null;
       // The same form sent twice gives back the same ticket.
       const repeat = db.prepare('SELECT token FROM bookings WHERE form_key = ? AND event_id = ?').get(key, event.id);
-      if (repeat) return bookingByToken(repeat.token);
+      if (repeat) {
+        const booking = bookingByToken(repeat.token);
+        const address = buyerAddress(booking.token, person);
+        return address === booking.token ? booking : { token: address, passedOn: true };
+      }
       const waiting = db.prepare('SELECT token FROM orders WHERE form_key = ? AND event_id = ?').get(key, event.id);
       if (waiting) return orderByToken(waiting.token);
       if (!event.canBook) throw new Problem('Bookings are closed.');
@@ -886,10 +916,7 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
       if (!ticket) throw new Problem('Pick which one you want.');
       if (!ticket.canBook) throw new Problem('Bookings are closed for that one.');
       if (size > ticket.left) throw new Problem(placesLeft(ticket.left));
-      const answers = [...event.questions, ...ticket.questions].map((q) => ({ ...q, answer: clean(input.answers?.[q.id], 200) }));
-      const missed = answers.find((q) => q.required && !q.answer);
-      if (missed) throw new Problem(`Please answer "${missed.text}".`);
-      const given = answers.filter((q) => q.answer);
+      const given = takeAnswers([...event.questions, ...ticket.questions], input.answers);
       if (!ticket.cents) return insertBooking(event.id, { ticketId: ticket.id, name, answers: given, size, key });
 
       // Paid places wait here until the money arrives. Nothing on this path makes a booking by itself.
@@ -920,6 +947,13 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
     try { return mask(seal.open(stored, about)); } catch { return "can't be read"; }
   }
 
+  /** Locked details only open for the address they were locked for, so they are locked again when that changes. */
+  function relock(stored, part, from, to) {
+    if (!seal || !stored) return stored;
+    // Someone with a ticket keeps it, even if their details can't be read any more.
+    try { return seal.lock(seal.open(stored, `${from} ${part}`), `${to} ${part}`); } catch { return ''; }
+  }
+
   function orderByToken(value) {
     const order = db.prepare('SELECT * FROM orders WHERE token = ?').get(String(value ?? ''));
     if (!order) return null;
@@ -945,11 +979,7 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
       return null;
     }
     const booking = insertBooking(row.event_id, { ticketId: row.ticket_id, name: row.name, answers: JSON.parse(row.answers), size: row.size, key: row.form_key });
-    const move = (part) => {
-      if (!seal || !row[part]) return row[part];
-      // Someone who has paid gets their place, even if their details can't be read any more.
-      try { return seal.lock(seal.open(row[part], `${row.token} ${part}`), `${booking.token} ${part}`); } catch { return ''; }
-    };
+    const move = (part) => relock(row[part], part, row.token, booking.token);
     db.prepare('UPDATE bookings SET cents = ?, receipt = ?, email = ?, phone = ? WHERE id = ?').run(row.cents, receipt, move('email'), move('phone'), booking.id);
     // This happens with the payment, so it works even if they never come back to the page.
     if (row.person_id) keepTicket({ id: row.person_id }, booking);
@@ -986,7 +1016,7 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
     if (!booking) return null;
     const event = eventById(booking.event_id);
     const { arrived } = db.prepare('SELECT COALESCE(SUM(arrived), 0) AS arrived FROM arrivals WHERE booking_id = ?').get(booking.id);
-    return { ...booking, email: shown(booking.email, maskEmail, `${value} email`), phone: shown(booking.phone, maskPhone, `${value} phone`), arrived, answers: answersOf(booking.id), event, ticket: event.tickets.find((t) => t.id === booking.ticket_id) };
+    return { ...booking, email: shown(booking.email, maskEmail, `${value} email`), phone: shown(booking.phone, maskPhone, `${value} phone`), arrived, answers: answersOf(booking.id), passed: Boolean(firstAddress(booking.id)), event, ticket: event.tickets.find((t) => t.id === booking.ticket_id) };
   }
 
   const firstPerson = () => db.prepare('SELECT * FROM people ORDER BY id LIMIT 1').get() ?? null;
@@ -1018,8 +1048,106 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
     });
   }
 
+  /** Where a ticket was before anyone passed it on. */
+  const firstAddress = (bookingId) => db.prepare('SELECT old_token FROM passes WHERE booking_id = ? AND old_token IS NOT NULL ORDER BY id LIMIT 1').get(bookingId)?.old_token;
+  /** Where whoever booked a ticket is sent. Once it was passed on that is its first address, never the friend's. */
+  function buyerAddress(value, person) {
+    const booking = bookingByToken(value);
+    return hasTicket(person, booking) ? value : firstAddress(booking.id) ?? value;
+  }
+
+  /** Why a ticket can't be passed on, or nothing if it can. */
+  function whyNotPass(booking) {
+    if (booking.cancelled) return 'This ticket was cancelled.';
+    if (booking.size < 1) return 'These places were handed back.';
+    if (booking.arrived > 0) return "Someone on this ticket is already inside, so it can't be passed on.";
+    if (booking.event.finished || booking.ticket?.times.every((t) => t.ended)) return "This has finished, so the ticket can't be passed on.";
+    return '';
+  }
+  const openPass = (bookingId) => db.prepare('SELECT token FROM passes WHERE booking_id = ? AND old_token IS NULL').get(bookingId) ?? null;
+  /** The link that is waiting to be accepted, if there is one. */
+  const passOf = (booking) => openPass(booking.id)?.token ?? null;
+  const dropPass = (bookingId) => db.prepare('DELETE FROM passes WHERE booking_id = ? AND old_token IS NULL').run(bookingId);
+
+  /** Makes a one-time link for a friend. Any earlier one stops working. */
+  const makePass = (value) => transaction(() => {
+    const booking = bookingByToken(value);
+    if (!booking) return null;
+    const problem = whyNotPass(booking);
+    if (problem) throw new Problem(problem);
+    const pass = token();
+    dropPass(booking.id);
+    db.prepare('INSERT INTO passes (booking_id, token, created_at) VALUES (?, ?, ?)').run(booking.id, pass, now().toISOString());
+    return pass;
+  });
+  const cancelPass = (value) => transaction(() => {
+    const booking = bookingByToken(value);
+    if (booking) dropPass(booking.id);
+    return booking;
+  });
+
+  const passRow = (value) => db.prepare('SELECT p.*, b.token AS address FROM passes p JOIN bookings b ON b.id = p.booking_id WHERE p.token = ?').get(String(value ?? ''));
+  /** What a friend may see before accepting. Nothing else about the ticket or its guest is in here. */
+  function passByToken(value, person = null) {
+    const row = passRow(value);
+    if (!row) return null;
+    if (row.old_token) return { used: true, address: hasTicket(person, { id: row.booking_id }) ? row.address : '' };
+    const booking = bookingByToken(row.address);
+    const { event, ticket } = booking;
+    const times = ticket?.times ?? event.loads;
+    return { token: row.token, problem: whyNotPass(booking), from: booking.name, size: booking.size, paid: booking.cents > 0,
+      event: { title: event.title, template: event.template, place: event.place }, name: ticket?.name && ticket.name !== event.title ? ticket.name : '',
+      times: times.map(({ start, end, open }) => ({ start, end, open })), questions: [...event.questions, ...(ticket?.questions ?? [])] };
+  }
+
+  /** Gives the ticket to a friend at a new address. It is the same booking, so no place is freed or taken. */
+  const acceptPass = (value, input, person = null) => transaction(() => {
+    const row = passRow(value);
+    if (!row) return null;
+    const key = clean(input.key, 60);
+    if (row.old_token) {
+      // The same form sent twice leads to the same place. The form's key is only on the friend's own page.
+      if (key && key === row.form_key) return { token: row.new_token };
+      throw new Problem('This link has already been used.');
+    }
+    const booking = bookingByToken(row.address);
+    const problem = whyNotPass(booking);
+    if (problem) throw new Problem(problem);
+    if (booking.cents > 0 && !person) throw new Problem('Log in first, because this ticket is kept in an account.');
+    const name = clean(input.name, 80);
+    if (!name) throw new Problem('Tell us your name, so the door can find you.');
+    const answers = takeAnswers([...booking.event.questions, ...(booking.ticket?.questions ?? [])], input.answers);
+    const next = token();
+    // The contact details stay those of whoever paid, for refunds. They are never shown on the ticket.
+    const locked = db.prepare('SELECT email, phone FROM bookings WHERE id = ?').get(booking.id);
+    db.prepare('UPDATE bookings SET token = ?, name = ?, email = ?, phone = ? WHERE id = ?').run(next, name, relock(locked.email, 'email', booking.token, next), relock(locked.phone, 'phone', booking.token, next), booking.id);
+    db.prepare('UPDATE orders SET booking_token = ? WHERE booking_token = ?').run(next, booking.token);
+    db.prepare('DELETE FROM answers WHERE booking_id = ?').run(booking.id);
+    for (const a of answers) db.prepare('INSERT INTO answers (booking_id, question_id, answer) VALUES (?, ?, ?)').run(booking.id, a.id, a.answer);
+    db.prepare('UPDATE passes SET from_name = ?, old_token = ?, new_token = ?, form_key = ? WHERE id = ?').run(booking.name, booking.token, next, key, row.id);
+    db.prepare('INSERT INTO passed_tickets (person_id, pass_id) SELECT person_id, ? FROM kept_tickets WHERE booking_id = ? AND person_id IS NOT ?').run(row.id, booking.id, person?.id ?? null);
+    db.prepare('DELETE FROM kept_tickets WHERE booking_id = ?').run(booking.id);
+    if (person) keepTicket(person, booking);
+    return { token: next };
+  });
+
+  /** What is left at a ticket's old address. Only whoever paid gets the payment details. */
+  function passedOn(value, person = null) {
+    const row = db.prepare('SELECT p.id, p.booking_id, p.old_token, b.token AS address, b.event_id, b.cents, b.receipt FROM passes p JOIN bookings b ON b.id = p.booking_id WHERE p.old_token = ?').get(String(value ?? ''));
+    if (!row) return null;
+    const payer = row.cents > 0 && firstAddress(row.booking_id) === row.old_token;
+    return { token: row.old_token, paid: row.cents > 0, cents: payer ? row.cents : 0, receipt: payer ? row.receipt : '', event: eventById(row.event_id),
+      // Someone who got the ticket back is sent to where it is now.
+      address: hasTicket(person, { id: row.booking_id }) ? row.address : '',
+      byThem: Boolean(person && db.prepare('SELECT 1 FROM passed_tickets WHERE person_id = ? AND pass_id = ?').get(person.id, row.id)) };
+  }
+  /** Tickets that left this person's account and didn't come back. */
+  const passedFrom = (person) => db.prepare('SELECT p.old_token FROM passed_tickets k JOIN passes p ON p.id = k.pass_id WHERE k.person_id = ? ORDER BY p.id DESC').all(person.id)
+    .map((p) => passedOn(p.old_token, person)).filter((p) => !p.address);
+
   const guests = (eventId) =>
-    db.prepare(`SELECT id, token, ticket_id, hold_id, name, size, is_walk_in, cents, receipt, email FROM bookings
+    db.prepare(`SELECT id, token, ticket_id, hold_id, name, size, is_walk_in, cents, receipt, email,
+        (SELECT p.from_name FROM passes p WHERE p.booking_id = bookings.id AND p.old_token IS NOT NULL AND bookings.cents > 0 ORDER BY p.id LIMIT 1) AS paid_by FROM bookings
       WHERE event_id = ? AND size > 0 ORDER BY name COLLATE NOCASE, id`).all(eventId).map(({ token: id, ...g }) => ({ ...g, email: shown(g.email, maskEmail, `${id} email`), answers: answersOf(g.id) }));
 
   /** Everything the door needs: one row for each booking at each time it covers. */
@@ -1073,5 +1201,5 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
 
   const timetables = createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, token, eventById, Problem });
 
-  return { ...timetables, createEvent, updateEvent, setOpen, preview, eventBySlug, eventByManageToken, eventByDoorToken, book, bookingByToken, handBack, firstPerson, newPerson, keepTicket, hasTicket, ticketsFor, whatsOn, guests, doorList, organiserByToken, firstOrganiser, newOrganiser, eventsOf, placesOf, adopt, joinOrganisers, renewOrganiser, venueOf, saveVenue, placeByToken, savePlace, createPlace, updatePlace, switchPlace, removePlace, addTask, setTask, removeTask, setArrived, addWalkIn, isLocked, readEmail, accountByEmail, createAccount, startSession, accountBySession, endSession, endOtherSessions, changePassword, setRecovery, orderByToken, completeOrder, cancelOrder, paymentOf, setPayment, unsettled, looseMoney, paypalFor, setPayPal, forgetOld, heldPlaces, addHeld, removeHeld, newKey: token, close: () => db.close() };
+  return { ...timetables, createEvent, updateEvent, setOpen, preview, eventBySlug, eventByManageToken, eventByDoorToken, book, bookingByToken, handBack, buyerAddress, whyNotPass, passOf, makePass, cancelPass, passByToken, acceptPass, passedOn, passedFrom, firstPerson, newPerson, keepTicket, hasTicket, ticketsFor, whatsOn, guests, doorList, organiserByToken, firstOrganiser, newOrganiser, eventsOf, placesOf, adopt, joinOrganisers, renewOrganiser, venueOf, saveVenue, placeByToken, savePlace, createPlace, updatePlace, switchPlace, removePlace, addTask, setTask, removeTask, setArrived, addWalkIn, isLocked, readEmail, accountByEmail, createAccount, startSession, accountBySession, endSession, endOtherSessions, changePassword, setRecovery, orderByToken, completeOrder, cancelOrder, paymentOf, setPayment, unsettled, looseMoney, paypalFor, setPayPal, forgetOld, heldPlaces, addHeld, removeHeld, newKey: token, close: () => db.close() };
 }
