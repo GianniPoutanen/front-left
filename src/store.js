@@ -658,13 +658,16 @@ export function createStore(db, now = () => new Date(), { suffix = '', seal = nu
     const d = readDetails({ areas: event.areas, ...input, holds });
     if (event.is_open) checkPayments(event, d.tickets);
     return transaction(() => {
+      const before = eventById(event.id);
       db.prepare('UPDATE events SET title = ?, place = ?, about = ?, after_info = ?, contact = ?, capacity = ?, areas = ?, holds = ? WHERE id = ?')
         .run(d.title, d.place, d.about, d.after_info, d.contact, d.capacity, JSON.stringify(d.areas), JSON.stringify(nameHolds(d.holds, holds, event.holds)), event.id);
       saveTickets(event.id, d.tickets);
       saveQuestions(event.id, d.questions);
       checkStillFits(event.id, d.capacity, d.areas, d.holds);
       checkHeld(event.id, event.holds);
-      return eventById(event.id);
+      const after = eventById(event.id);
+      timetables.noteMove(before, after);
+      return after;
     });
   }
 

@@ -2,7 +2,7 @@ import { html } from './html.js';
 import { templates, templateById, beforePrompts, afterPrompts, infoLabels, readyQuestions, commonTasks, accessIdeas, placeLabels } from './templates.js';
 import { FORGET_DAYS, MAX_PARTY, MAX_CAPACITY, MAX_QUESTIONS, PAY_MINUTES } from './store.js';
 
-import { MAX_TIMETABLES, REPEATS, dayName, dayOf, daysOf, entryTime } from './timetables.js';
+import { MAX_TIMETABLES, REPEATS, dayName, dayOf, daysOf, entryTime, strays } from './timetables.js';
 import { accessNotes, areasText, clock, holdsText, peak, pools, spanText, summary, warnings, when } from '../public/schedule.js';
 
 const people = (n) => (n === 1 ? '1 person' : `${n} people`);
@@ -246,7 +246,16 @@ const clashIn = (event, place) => accessNotes(event.loads, place.get_in, place.o
 const overfill = (event) => (event.tickets.length > 1 || event.areas.length > 0) && pools(event.areas, event.capacity, event.tickets, event.holds)
   .flatMap((p) => warnings(p.room, p.tickets.flatMap((t) => t.times.map((time) => ({ ...time, n: t.places })))).map((w) => ({ ...w, name: p.name, room: p.room }))).find((w) => w.kind === 'over');
 
-export function manage({ event, arrived, venue: place, timetables, links, notice, error, locked }) {
+/** Asks before moving anything, after the event itself has moved. */
+function movePanel(base, { key, days, entries }) {
+  const answer = (value, body) => html`<form method="post" action="${base}/move" data-once><input type="hidden" name="key" value="${key}"><input type="hidden" name="answer" value="${value}">${body}</form>`;
+  return html`<section class="note stack tight wide" id="move"><h2>Your event moved ${count(Math.abs(days), 'day')} ${days > 0 ? 'later' : 'earlier'}. Move your ${entries === 1 ? 'timetable entry' : `${entries} timetable entries`} too?</h2>
+<p>Times of day stay the same. Jobs that are ticked off will be unticked, because the work has to be done again.</p>
+<div class="answers">${answer('move', html`<button class="main">Move them</button>`)}${answer('leave', html`<button class="button">Leave them</button>`)}</div></section>`;
+}
+
+export function manage({ event, arrived, venue: place, timetables, move, check, links, notice, error, locked }) {
+  const outside = check && !move ? strays(event, timetables).length : 0;
   const late = timetables.flatMap((t) => t.entries).filter((e) => e.late).length;
   const base = `/m/${event.manage_token}`;
   const look = lookOf(event);
@@ -275,6 +284,7 @@ export function manage({ event, arrived, venue: place, timetables, links, notice
 <header class="band ${look.id}"><div class="split"><a href="/">All events</a>${art(look, 'small')}</div><span class="stack tight">${draft && html`<strong class="tag">Draft</strong>`}<h1>${event.title}</h1></span><strong>${head}</strong><span>${summary(event.loads)}, ${event.place}</span></header>
 <div class="pad panels">
 ${problem(error)}${notice && html`<p class="note wide" role="status">${notice}</p>`}
+${move && movePanel(base, move)}${outside > 0 && html`<div class="warn stack tight wide"><span>${outside === 1 ? '1 timetable entry is' : `${outside} timetable entries are`} outside your event's days.</span><div class="answers"><a class="button" href="${base}/schedule">Calendar &amp; Schedule</a></div></div>`}
 ${draft ? html`<section class="panel stack tight" id="check"><h2>Before you open</h2><p class="soft">Nobody can see or book this yet.</p>
 ${toCheck.length > 0 ? html`<ul class="list">${toCheck.map(([title, text, href]) => html`<li><a class="row" href="${href}"><span><strong>${title}</strong><small>${text}</small></span><span aria-hidden="true">›</span></a></li>`)}</ul><p class="soft">These are suggestions. You can open without them.</p>` : html`<p>Everything looks ready.</p>`}</section>`
     : panel('bookings', 'Bookings', '', html`<div class="split"><strong class="huge">${many ? event.booked : event.booked - event.heldBooked}</strong><span class="soft">${many ? 'places booked' : `of ${places(event.tickets[0].places)} taken${event.heldBooked ? `, plus ${event.heldBooked} held` : ''}`}</span></div>${!many && html`<progress max="${event.tickets[0].places}" value="${event.booked - event.heldBooked}" aria-label="Places taken"></progress>`}

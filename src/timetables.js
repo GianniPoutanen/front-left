@@ -25,6 +25,22 @@ export function daysOf(event, timetables) {
   return [...all].sort().map((date) => ({ date, name: dayName(date), what: on.has(date) ? '' : date < first ? 'Before' : date > last ? 'After' : 'Between' }));
 }
 
+/** Entries that aren't on a day of the event, or the day before or after one. */
+export function strays(event, timetables) {
+  const near = new Set([...daysOf(event, []).map((d) => d.date), ...event.loads.flatMap((l) => [-1, 1].map((n) => nextDate(dayOf(l.start), n)))]);
+  return timetables.flatMap((t) => t.entries).filter((e) => !near.has(e.day));
+}
+
+/** How many whole days every time moved by. 0 if no date changed, and null if they didn't all move alike. */
+function daysMoved(before, after) {
+  const old = new Map(before.map((t) => [t.id, t]));
+  const kept = after.filter((t) => old.has(t.id)).map((t) => ({ was: old.get(t.id), is: t }));
+  if (!kept.length) return null;
+  if (kept.every(({ was, is }) => was.start.slice(0, 10) === is.start.slice(0, 10))) return 0;
+  const by = kept.flatMap(({ was, is }) => [minutes(is.start) - minutes(was.start), minutes(is.end) - minutes(was.end)]);
+  return by[0] % 1440 === 0 && by.every((n) => n === by[0]) ? by[0] / 1440 : null;
+}
+
 export function createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, token, eventById, Problem }) {
   db.exec(`CREATE TABLE IF NOT EXISTS timetables (
       id INTEGER PRIMARY KEY,
@@ -49,6 +65,13 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
   // Empty means the crew link is off.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('timetables') WHERE name = 'crew_token'").get()) db.exec("ALTER TABLE timetables ADD COLUMN crew_token TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS timetables_by_crew ON timetables(crew_token) WHERE crew_token <> ''");
+  // The last time an event moved, and whether its timetables should follow. An empty answer means we are still asking.
+  db.exec(`CREATE TABLE IF NOT EXISTS timetable_moves (
+      event_id INTEGER PRIMARY KEY REFERENCES events(id),
+      key TEXT NOT NULL,
+      days INTEGER NOT NULL,
+      answer TEXT NOT NULL DEFAULT ''
+    );`);
 
   function timetablesOf(event) {
     const time = wallClock(now());
@@ -89,8 +112,7 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
     return [name, area, input.ticks ? 1 : 0];
   }
   function room(event, more) {
-    const { n } = db.prepare('SELECT COUNT(*) AS n FROM timetable_entries e JOIN timetables t ON t.id = e.timetable_id WHERE t.event_id = ?').get(event.id);
-    if (n + more > MAX_ENTRIES) throw new Problem(`That would be more than ${MAX_ENTRIES} entries for this event. Remove some first.`);
+    if (countEntries(event) + more > MAX_ENTRIES) throw new Problem(`That would be more than ${MAX_ENTRIES} entries for this event. Remove some first.`);
   }
   function insertTimetable(event, values) {
     if (db.prepare('SELECT COUNT(*) AS n FROM timetables WHERE event_id = ?').get(event.id).n >= MAX_TIMETABLES) throw new Problem(`That's ${MAX_TIMETABLES} timetables already. Remove one first.`);
@@ -107,6 +129,38 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
     return { title, note: clean(input.note, 200) };
   }
   const span = (date, input) => { const start = onDay(date, input.start); return { start, end: input.end ? finish(start, input.end) : '' }; };
+
+  const countEntries = (event) => db.prepare('SELECT COUNT(*) AS n FROM timetable_entries e JOIN timetables t ON t.id = e.timetable_id WHERE t.event_id = ?').get(event.id).n;
+  /** Runs inside the change to the event. A move nobody has answered yet is added to, so the timetables can still catch up. */
+  function noteMove(before, after) {
+    const days = daysMoved(before.loads, after.loads);
+    if (days === 0) return;
+    const total = days === null ? 0 : days + (moveOffer(before)?.days ?? 0);
+    db.prepare('DELETE FROM timetable_moves WHERE event_id = ?').run(after.id);
+    if (total && countEntries(after)) db.prepare('INSERT INTO timetable_moves (event_id, key, days) VALUES (?, ?, ?)').run(after.id, token(), total);
+  }
+  /** The question still to be answered, if there is one. */
+  function moveOffer(event) {
+    const found = db.prepare("SELECT key, days FROM timetable_moves WHERE event_id = ? AND answer = ''").get(event.id);
+    const entries = found ? countEntries(event) : 0;
+    return entries ? { ...found, entries } : null;
+  }
+  /** Says what was done: moved, left, or nothing if the question is out of date. Sending it again changes nothing. */
+  const answerMove = (event, key, yes) => transaction(() => {
+    const found = db.prepare('SELECT days, answer FROM timetable_moves WHERE event_id = ? AND key = ?').get(event.id, String(key ?? ''));
+    if (!found || found.answer) return found?.answer ?? '';
+    if (yes) {
+      const rows = db.prepare('SELECT e.id, e.starts_at, e.ends_at FROM timetable_entries e JOIN timetables t ON t.id = e.timetable_id WHERE t.event_id = ?').all(event.id);
+      const later = (time) => time && wall(minutes(time) + found.days * 1440);
+      const put = db.prepare('UPDATE timetable_entries SET starts_at = ?, ends_at = ?, done = 0 WHERE id = ?');
+      for (const row of rows) put.run(later(row.starts_at), later(row.ends_at), row.id);
+    }
+    const answer = yes ? 'moved' : 'left';
+    db.prepare('UPDATE timetable_moves SET answer = ? WHERE event_id = ?').run(answer, event.id);
+    return answer;
+  });
+  /** Once entries are being put on the new days by hand, moving all of them would be wrong. */
+  const stopAsking = (event) => { db.prepare("DELETE FROM timetable_moves WHERE event_id = ? AND answer = ''").run(event.id); };
 
   const addTimetable = (event, input) => transaction(() => insertTimetable(event, readTimetable(event, input)));
   const changeTimetable = (event, id, input) => transaction(() => {
@@ -163,6 +217,7 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
       const added = insertEntry(timetable.id, series, { ...entry, ...times });
       if (made.length > 1 && !series) { series = added; db.prepare('UPDATE timetable_entries SET series = ? WHERE id = ?').run(series, added); }
     }
+    stopAsking(event);
     return { day: dates[0], count: made.length };
   });
   const changeEntry = (event, id, input) => transaction(() => {
@@ -171,6 +226,7 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
     if (!isDate(input.day)) throw new Problem('Check the date.');
     const times = span(input.day, input);
     db.prepare('UPDATE timetable_entries SET title = ?, note = ?, starts_at = ?, ends_at = ? WHERE id = ?').run(entry.title, entry.note, times.start, times.end, old.id);
+    if (times.start !== old.starts_at || times.end !== old.ends_at) stopAsking(event);
     return input.day;
   });
   const tickEntry = (event, id, done) => { db.prepare('UPDATE timetable_entries SET done = ? WHERE id = ?').run(done ? 1 : 0, needEntry(event, id).id); };
@@ -203,7 +259,7 @@ export function createTimetables({ db, transaction, now, wallClock, clean, whole
     db.prepare('UPDATE timetable_entries SET done = ? WHERE id = ? AND timetable_id = ?').run(done ? 1 : 0, entry.id, timetable.id);
   }
 
-  return { crewToken, makeCrewLink, renewCrewLink, endCrewLink, crewView, crewTick, timetablesOf, addTimetable, changeTimetable, copyTimetable, removeTimetable, addEntries, changeEntry, tickEntry, removeEntry };
+  return { crewToken, makeCrewLink, renewCrewLink, endCrewLink, crewView, crewTick, noteMove, moveOffer, answerMove, timetablesOf, addTimetable, changeTimetable, copyTimetable, removeTimetable, addEntries, changeEntry, tickEntry, removeEntry };
 }
 
 export const entryTime = (e) => (e.end ? `${clock(e.start)} to ${clock(e.end)}` : clock(e.start));
