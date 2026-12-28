@@ -318,22 +318,29 @@ ${roomPanel({ plan })}</div>`)}${held.length > 0 && heldPanel({ event, held, ...
 const TIMETABLE_IDEAS = [['Stage times', false], ['Cleaning', true], ['Safety checks', true], ['Set up', true], ['Pack down', true], ['Food and drinks', false]];
 const everyText = (mins) => (mins < 60 ? `Every ${mins} minutes` : mins === 60 ? 'Every hour' : `Every ${mins / 60} hours`);
 
+/** The day asked for, or today, or the first day of the event. */
+const pickDay = (days, wanted, now) => days.find((d) => d.date === wanted)?.date ?? days.find((d) => d.date === now)?.date ?? days.find((d) => !d.what).date;
+const dayTabs = (days, day, now, to) => html`<nav class="days" aria-label="Days">${days.map((d) => html`<a href="${to(d.date)}" ${d.date === day && html`aria-current="page"`}>${d.name}${(d.date === now || d.what) && html`<small>${d.date === now ? 'Today' : d.what}</small>`}</a>`)}</nav>`;
+const tickButton = (e, body) => html`<button class="check" name="done" value="${e.done ? 0 : 1}" role="checkbox" aria-checked="${e.done ? 'true' : 'false'}" data-key="done-${e.id}"><i aria-hidden="true"></i><span>${body}</span></button>`;
+/** public/checklist.js swaps this for a fresh one after each tick. */
+const live = (body) => html`<div id="tasks" class="stack"><p class="problem" id="task-trouble" role="alert" hidden></p>${body}</div>`;
+
 /** Every timetable for one day, or one timetable on its own when t is given. */
-export function schedule({ event, venue: place, timetables, today, t, day: wanted, by, typed = {}, error }) {
+export function schedule({ event, venue: place, timetables, today, t, day: wanted, by, crewLink, typed = {}, error }) {
   const base = `/m/${event.manage_token}`;
   const one = timetables.find((x) => String(x.id) === String(t));
   const days = daysOf(event, timetables);
   const now = dayOf(today);
-  const day = days.find((d) => d.date === wanted)?.date ?? days.find((d) => d.date === now)?.date ?? days.find((d) => !d.what).date;
+  const day = pickDay(days, wanted, now);
   const inOrder = !one && by === 'time';
   const to = (more) => `${base}/schedule?${new URLSearchParams(Object.entries({ t: one?.id, day, by: inOrder ? 'time' : '', ...more }).filter(([, v]) => v))}`;
   const hidden = (what, more = {}) => Object.entries({ do: what, t: one?.id, day, by: inOrder ? 'time' : '', ...more }).filter(([, v]) => v).map(([name, value]) => html`<input type="hidden" name="${name}" value="${value}">`);
   const areas = [...new Set([...event.areas.map((a) => a.name), ...timetables.map((x) => x.area)])].filter(Boolean);
-  const tabs = html`<nav class="days" aria-label="Days">${days.map((d) => html`<a href="${to({ day: d.date })}" ${d.date === day && html`aria-current="page"`}>${d.name}${(d.date === now || d.what) && html`<small>${d.date === now ? 'Today' : d.what}</small>`}</a>`)}</nav>`;
+  const tabs = dayTabs(days, day, now, (date) => to({ day: date }));
 
   const extras = (e, x, named) => html`${named && html`<small>${[x.area, x.name].filter(Boolean).join(', ')}</small>`}${e.note && html`<small>${e.note}</small>`}${e.clash && html`<small class="over">Overlaps with ${e.clash}</small>`}${e.late && html`<small class="over">Not done yet</small>`}`;
   const what = (e, x, named) => (x.ticks
-    ? html`<form method="post" action="${base}/schedule" class="task grow" data-task>${hidden('tick', { entry: e.id })}<button class="check" name="done" value="${e.done ? 0 : 1}" role="checkbox" aria-checked="${e.done ? 'true' : 'false'}" data-key="done-${e.id}"><i aria-hidden="true"></i><span>${e.title}${extras(e, x, named)}</span></button></form>`
+    ? html`<form method="post" action="${base}/schedule" class="task grow" data-task>${hidden('tick', { entry: e.id })}${tickButton(e, html`${e.title}${extras(e, x, named)}`)}</form>`
     : html`<span class="grow"><strong>${e.title}</strong>${extras(e, x, named)}</span>`);
   const entryFields = (v, id) => html`<label><span>What</span><input class="field" name="title" value="${v.title}" maxlength="100" required></label>
 <div class="halves"><label><span>Starts</span><input class="field" type="time" name="start" value="${v.start}" required></label><label><span>Finishes (optional)</span><input class="field" type="time" name="end" value="${v.end}"></label></div>
@@ -346,7 +353,6 @@ ${entryFields(v, e.id)}<label><span>Day</span><input class="field" type="date" n
 <form method="post" action="${base}/schedule" class="links">${hidden('', { entry: e.id })}<button class="link" name="do" value="drop">Remove</button>${e.alike > 1 && html`<button class="link" name="do" value="drop-alike">Remove all ${e.alike} like this</button>`}</form></details>`;
   };
   const entries = (list, edit) => html`<ul class="list">${list.map(([e, x]) => html`<li class="entry"><strong class="at">${entryTime(e)}</strong>${what(e, x, inOrder)}${edit && editor(e)}</li>`)}</ul>`;
-  const live = (body) => html`<div id="tasks" class="stack"><p class="problem" id="task-trouble" role="alert" hidden></p>${body}</div>`;
   const settings = (v) => html`<label><span>Name</span><input class="field" name="name" value="${v.name}" maxlength="60" placeholder="Stage times" required></label>
 <label><span>Area (optional)</span><input class="field" name="area" value="${v.area}" maxlength="60" list="areas" placeholder="Main stage"></label>
 <label class="no-end"><input type="checkbox" name="ticks" value="1" ${v.ticks && html`checked`}><span>Tick things off as they're done</span></label>
@@ -368,6 +374,11 @@ ${entryFields(again ?? {}, 'new')}
 <div class="halves"><label><span>Repeat</span><select class="field" name="every"><option value="">Just once</option>${REPEATS.map((n) => html`<option value="${n}" ${again?.every === String(n) && html`selected`}>${everyText(n)}</option>`)}</select></label><label><span>Repeat until</span><input class="field" type="time" name="until" value="${again?.until}"></label></div>
 <p class="soft">Anything before 5 am counts as late that night, so it stays with the day before.</p>
 <button class="main">Add it</button></form></details>
+<details class="fold" id="crew"><summary><span class="fold-name"><h2>Crew link</h2><small>${crewLink ? 'On' : 'Off'}</small></span></summary><div class="stack tight">${crewLink ? html`<p>Anyone with this link can see ${one.name}, with its notes${one.ticks && ', and tick things off'}. They can't change it or see anything else.</p>
+${copyBox('Link for crew', crewLink)}
+<p class="soft">If someone shouldn't have it any more, make a new link or turn it off. The old one stops working at once.</p>
+<div class="pair-buttons"><form method="post" action="${base}/schedule" data-once>${hidden('crew-new')}<button class="button">Make a new link</button></form><form method="post" action="${base}/schedule" data-once>${hidden('crew-off')}<button class="button">Turn it off</button></form></div>`
+    : html`<p>Let crew, such as cleaners, see this timetable on their phones${one.ticks && ' and tick things off'}. They don't need an account.</p><form method="post" action="${base}/schedule" data-once>${hidden('crew-make')}<button class="button">Make a link</button></form>`}</div></details>
 <details class="fold" ${renaming && html`open`}><summary><h2>Change this timetable</h2></summary><form method="post" action="${base}/schedule" class="stack tight labelled" data-once>${hidden('change')}${settings(renaming ? typed : one)}<button class="button">Save</button></form>
 <form method="post" action="${base}/schedule" class="stack tight" data-once>${hidden('copy')}<p>Need the same thing for another area? Copy it, then change the name.</p><button class="button">Make a copy</button></form>
 <details class="add"><summary class="button">Delete it</summary><form method="post" action="${base}/schedule" class="stack tight" data-once>${hidden('remove')}<p>This deletes ${one.name} and ${one.entries.length === 1 ? 'the 1 entry' : `all ${one.entries.length} entries`} in it. You can't undo it.</p><button class="button">Delete for good</button></form></details></details>`, 'checklist');
@@ -395,7 +406,21 @@ ${live(inOrder ? (all.length ? html`<section class="panel">${entries(all)}</sect
     : html`<section class="note stack tight"><h2>Add your first timetable</h2><p>Make one for each stage, area or job. For example, the main stage could have one for the bands, one for cleaning and one for safety checks.</p></section>`}
 ${timetables.length < MAX_TIMETABLES && html`<details class="fold" ${(making || !timetables.length) && html`open`}><summary><h2>New timetable</h2></summary><form method="post" action="${base}/schedule" class="stack tight labelled" data-once>${hidden('new')}${settings(making ? typed : {})}<button class="main">Add timetable</button></form>
 <div class="stack tight"><strong>Or start with one of these</strong><div class="chips">${TIMETABLE_IDEAS.filter(([name]) => !timetables.some((x) => !x.area && x.name === name)).map(([name, ticks]) => html`<form method="post" action="${base}/schedule">${hidden('new', { name, ticks: ticks ? 1 : '' })}<button>${name}</button></form>`)}</div></div></details>`}
-<p class="soft">Only you can see these. Guests can't.</p>`, 'checklist');
+<p class="soft">Guests can't see these. Crew can only see one if you make a link for it.</p>`, 'checklist');
+}
+
+/** One timetable for crew. It is only given what they may see, never the whole event. */
+export function crew({ title, template, timetable: x, days, path, today, day: wanted, error }) {
+  const now = dayOf(today);
+  const day = pickDay(days, wanted, now);
+  const its = x.entries.filter((e) => e.day === day);
+  const extras = (e) => html`${e.note && html`<small>${e.note}</small>`}${e.late && html`<small class="over">Not done yet</small>`}`;
+  const what = (e) => (x.ticks
+    ? html`<form method="post" action="${path}/tick" class="task grow" data-task><input type="hidden" name="entry" value="${e.id}"><input type="hidden" name="day" value="${day}">${tickButton(e, html`${e.title}${extras(e)}`)}</form>`
+    : html`<span class="grow"><strong>${e.title}</strong>${extras(e)}</span>`);
+  return page(`${x.name}, ${title}`, html`<main class="screen"><header class="band ${lookOf({ template }).id}"><span>${title}</span><h1>${x.name}</h1><span>${x.area || 'Whole event'}</span></header>
+<div class="stack pad">${problem(error)}${dayTabs(days, day, now, (date) => `${path}?day=${date}`)}
+${live(its.length ? html`<section class="panel"><ul class="list">${its.map((e) => html`<li class="entry"><strong class="at">${entryTime(e)}</strong>${what(e)}</li>`)}</ul></section>` : html`<p class="note">Nothing on ${dayName(day)}.</p>`)}</div></main>`, { script: 'checklist' });
 }
 
 export function checklist({ event, venue: v }) {
