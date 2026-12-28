@@ -160,3 +160,17 @@ test('someone can buy a ticket online, and only part of their contact details is
   assert.match(rows, /Quinn/);
   assert.doesNotMatch(rows, /quinn\.secret|400 ?555 ?999/);
 });
+
+test('crew can open their timetable in the online demo from another phone', async () => {
+  const cf = cloudflare();
+  const cookie = await cf.start();
+  const plan = `${await linkFor(cf, cookie, 'Riverbend Weekender')}/schedule`;
+  const post = async (body) => (await cf.ask(plan, { cookie, body })).headers.get('location');
+  const page = await post({ do: 'new', name: 'Bins', ticks: '1' });
+  const t = new URL(page, 'https://demo.example').searchParams.get('t');
+  await post({ do: 'crew-make', t });
+  const crew = pathOf(await (await cf.ask(page, { cookie })).text(), /value="(https:\/\/demo\.example\/c\/[^"]+)"/);
+  const seen = await cf.ask(crew);
+  assert.equal(seen.status, 200);
+  assert.match(await seen.text(), /Bins/);
+});
