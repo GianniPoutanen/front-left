@@ -250,7 +250,7 @@ const overfill = (event) => (event.tickets.length > 1 || event.areas.length > 0)
 function movePanel(base, { key, days, entries }) {
   const answer = (value, body) => html`<form method="post" action="${base}/move" data-once><input type="hidden" name="key" value="${key}"><input type="hidden" name="answer" value="${value}">${body}</form>`;
   return html`<section class="note stack tight wide" id="move"><h2>Your event moved ${count(Math.abs(days), 'day')} ${days > 0 ? 'later' : 'earlier'}. Move your ${entries === 1 ? 'timetable entry' : `${entries} timetable entries`} too?</h2>
-<p>Times of day stay the same. Jobs that are ticked off will be unticked, because the work has to be done again.</p>
+<p>Entries keep their own times of day. Jobs that are ticked off will be unticked, because the work has to be done again.</p>
 <div class="answers">${answer('move', html`<button class="main">Move them</button>`)}${answer('leave', html`<button class="button">Leave them</button>`)}</div></section>`;
 }
 

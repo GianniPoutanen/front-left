@@ -31,14 +31,20 @@ export function strays(event, timetables) {
   return timetables.flatMap((t) => t.entries).filter((e) => !near.has(e.day));
 }
 
-/** How many whole days every time moved by. 0 if no date changed, and null if they didn't all move alike. */
+/** How many days a time moved by. Around midnight the date and the night can differ, so it takes the one nearest to how far the time really moved. */
+function daysBetween(was, is) {
+  const [dates, nights] = [(t) => t.slice(0, 10), dayOf].map((day) => (Date.parse(day(is)) - Date.parse(day(was))) / 864e5);
+  const real = (minutes(is) - minutes(was)) / 1440;
+  return Math.abs(nights - real) < Math.abs(dates - real) ? nights : dates;
+}
+
+/** How many days every time moved by, whatever happened to the hours. 0 if no date changed, and null if they didn't all move alike. */
 function daysMoved(before, after) {
   const old = new Map(before.map((t) => [t.id, t]));
   const kept = after.filter((t) => old.has(t.id)).map((t) => ({ was: old.get(t.id), is: t }));
   if (!kept.length) return null;
-  if (kept.every(({ was, is }) => was.start.slice(0, 10) === is.start.slice(0, 10))) return 0;
-  const by = kept.flatMap(({ was, is }) => [minutes(is.start) - minutes(was.start), minutes(is.end) - minutes(was.end)]);
-  return by[0] % 1440 === 0 && by.every((n) => n === by[0]) ? by[0] / 1440 : null;
+  const by = kept.map(({ was, is }) => daysBetween(was.start, is.start));
+  return by.every((n) => n === by[0]) ? by[0] : null;
 }
 
 export function createTimetables({ db, transaction, now, wallClock, clean, wholeNumber, token, eventById, Problem }) {

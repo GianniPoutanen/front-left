@@ -2065,6 +2065,14 @@ test('timetables move with their event when the organiser says so', () => {
   }
 });
 
+test('entries keep their own times when the event changes its hours as it moves', () => {
+  const { event, jobs } = planned();
+  const old = span(event, jobs);
+  const saved = store.updateEvent(event, shifted(event, (x) => ({ start: plusDays(x.start, 7).replace('T19', 'T18') })));
+  assert.equal(store.answerMove(saved, store.moveOffer(saved).key, true), 'moved');
+  assert.deepEqual(span(event, jobs), old.map(([start, end]) => [plusDays(start, 7), end && plusDays(end, 7), false]));
+});
+
 test('saying no leaves timetables where they are', () => {
   const { event, jobs } = planned();
   store.tickEntry(event, inside(event, jobs).entries[0].id, true);
@@ -2076,7 +2084,7 @@ test('saying no leaves timetables where they are', () => {
   assert.equal(store.moveOffer(event), null);
 });
 
-test('a move is only offered when every time moved by the same whole days', () => {
+test('a move is only offered when every date moved by the same number of days', () => {
   const withJob = () => { const event = festival(); store.addEntries(event, store.addTimetable(event, { name: 'Jobs' }), { title: 'Sweep', start: '10:00', days: [FRI] }); return event; };
   const offered = (change) => { const event = withJob(); return store.moveOffer(store.updateEvent(event, shifted(event, change)))?.days; };
   assert.equal(offered((x) => ({ start: plusDays(x.start, 7) })), 7);
@@ -2084,7 +2092,13 @@ test('a move is only offered when every time moved by the same whole days', () =
   assert.equal(offered((x, i) => (i ? {} : { start: plusDays(x.start, -1) })), undefined, 'only one moved');
   assert.equal(offered((x) => ({ start: x.start.replace('T16', 'T15') })), undefined, 'only the hours');
   assert.equal(offered(() => ({ end: '22:00' })), undefined, 'only the finish');
-  assert.equal(offered((x) => ({ start: plusDays(x.start, 7).replace('T16', 'T15') })), undefined, 'days and hours');
+  assert.equal(offered((x) => ({ start: plusDays(x.start, 7).replace('T16', 'T15') })), 7, 'days and an earlier start');
+  assert.equal(offered((x) => ({ start: plusDays(x.start, -7).replace('T16', 'T18'), end: '23:30' })), -7, 'days and later hours');
+  assert.equal(offered((x, i) => ({ start: plusDays(x.start, 7).replace('T16', i ? 'T10' : 'T17') })), 7, 'days, and different hours each day');
+  assert.equal(offered((x, i) => ({ start: plusDays(x.start, 7 + i).replace('T16', 'T15') })), undefined, 'uneven days and hours');
+  // A start pushed past midnight is still the same night.
+  assert.equal(offered((x) => ({ start: plusDays(x.start, 1).replace('T16', 'T00'), end: '02:00' })), undefined, 'only the hours, past midnight');
+  assert.equal(offered((x) => ({ start: plusDays(x.start, -6).replace('T16', 'T00'), end: '02:00' })), -7, 'a week earlier, past midnight');
   assert.equal(offered(() => ({})), undefined, 'nothing');
   const change = (edit) => { const event = withJob(); const input = shifted(event, () => ({})); edit(input.tickets[0].times); return store.moveOffer(store.updateEvent(event, input)); };
   assert.equal(change((times) => times.pop()), null, 'a date removed');
@@ -2164,7 +2178,7 @@ test('entries left outside the event get a note instead of an offer', async () =
   const note = /1 timetable entry is outside your event&#39;s days|1 timetable entry is outside your event's days/;
   assert.doesNotMatch(await edit(['2027-02-20T18:00', '22:00', time.id]), note, 'only the hours changed');
   assert.doesNotMatch(await edit(['2027-02-21T19:00', '23:00', time.id]), note, 'the day before still counts');
-  const page = await edit(['2027-02-25T18:00', '22:00', time.id]);
+  const page = await edit(['2027-02-25T18:00', '22:00']);
   assert.match(page, note);
   assert.match(page, new RegExp(`href="${mine}/schedule"[^>]*>Calendar`));
   assert.doesNotMatch(page, /Your event moved/);

@@ -166,9 +166,9 @@ A saved venue can also keep several contacts, an access list that guests see bef
 
 ## Moving timetables with an event
 
-Timetable entries keep their own dates. When every time of an event moves by the same whole number of days, the dashboard asks whether to move its timetables as well. Nothing moves unless the organiser says so. Moving keeps the times of day and clears the ticks, because the work has to be done again.
+Timetable entries keep their own dates. When every date of an event moves by the same number of days, even if its hours change too, the dashboard asks whether to move its timetables as well. Nothing moves unless the organiser says so. Moving keeps the times of day and clears the ticks, because the work has to be done again.
 
-The question waits until it is answered, and adds up if the event moves again first. It goes away if the organiser starts putting entries on new days by hand. Other changes, such as moving only some dates or changing the hours, don't get an offer. If they leave entries outside the event's days, with a day allowed on each side, the dashboard says so after saving.
+The question waits until it is answered, and adds up if the event moves again first. It goes away if the organiser starts putting entries on new days by hand. Other changes, such as moving only some dates or changing only the hours, don't get an offer. If they leave entries outside the event's days, with a day allowed on each side, the dashboard says so after saving.
 
 ## Where things are
 
