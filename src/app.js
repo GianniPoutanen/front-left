@@ -116,7 +116,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
   const safeNext = (text) => (/^\/(?!\/)[\w./-]{1,200}$/.test(text ?? '') ? text : '');
 
   return async (req, res) => {
-    let me = null, side = '', account = null;
+    let me = null, side = '', account = null, person = null;
     const letIn = (event) => store.doorList(event).guests.reduce((sum, g) => sum + g.arrived, 0);
     const send = (status, body, headers = {}) => { res.writeHead(status, { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8', ...cookies(), ...headers }); res.end(strip(String(body))); };
     const json = (status, body) => send(status, JSON.stringify(body), { 'Content-Type': 'application/json' });
@@ -126,8 +126,22 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
     const strip = (body) => (demo ? body.replace(/<body[^>]*>/, (tag) => `${tag}<div class="demo"><span><strong>Demo.</strong> Everything here is made up.${online ? ' Please don\'t enter real details. It is wiped after 7 days.' : ''}</span>${req.url === '/' && me ? '<form method="post" action="/reset"><button>Start again</button></form>' : ''}</div>${side ? views.sideNav(side, req.url.split('?')[0]) : ''}`) : account && !/^\/[cd]\//.test(req.url) ? body.replace(/<body[^>]*>/, (tag) => `${tag}${views.accountNav(store.eventsOf(account.organiser).length > 0, req.url.split('?')[0])}`) : body);
     const showOrder = (id, error) => {
       const order = need(store.orderByToken(id));
-      return order.status === 'paid' ? go(`/t/${order.booking_token}`) : send(error ? 422 : 200, views.checkout({ order, demo: Boolean(demo), paypal: Boolean(payments), error }), payments ? TO_PAYPAL : {});
+      return order.status === 'paid' ? go(`/t/${store.buyerAddress(order.booking_token, person)}`) : send(error ? 422 : 200, views.checkout({ order, demo: Boolean(demo), paypal: Boolean(payments), error }), payments ? TO_PAYPAL : {});
     };
+    const showTicket = (id, error) => {
+      const booking = need(store.bookingByToken(id));
+      const open = store.passOf(booking);
+      return send(error ? 422 : 200, views.ticket({ booking, error, demo: Boolean(demo), wallet: Boolean(wallet), pass: demo && passDetails(booking), account: !demo && Boolean(account), login: !demo && !account, link: link(`/t/${id}`), kept: store.hasTicket(person, booking),
+        canPass: !store.whyNotPass(booking), friendLink: open && link(`/t/${open}/friend`) }));
+    };
+    /** The page a friend gets from a link. What it says about the ticket is all they may know before accepting. */
+    const showPass = (id, { values, error } = {}) => {
+      const pass = store.passByToken(id, person);
+      if (pass?.address) return go(`/t/${pass.address}`);
+      if (!pass || pass.used || pass.problem) return send(pass ? 410 : 404, views.passEnded(pass));
+      return send(error ? 422 : 200, views.friend({ pass, error, values: values ?? { name: person?.name ?? '', answers: {} }, key: store.newKey(), logIn: pass.paid && !person, demo: Boolean(demo) }));
+    };
+    let link;
     const afterPayPal = async (id) => {
       try {
         const answer = await payments.settle(id);
@@ -146,7 +160,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
       if (extra !== undefined) need(null);
       const host = /^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost';
       const linkHost = shareHost && /^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? shareHost : host;
-      const link = (path) => `${req.secure ? 'https' : 'http'}://${linkHost}${path}`;
+      link = (path) => `${req.secure ? 'https' : 'http'}://${linkHost}${path}`;
       const isPost = req.method === 'POST';
       if (!isPost && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'That is not something this page can do.');
       if (isPost) checkSameSite(req);
@@ -183,12 +197,15 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
 
       // The demo has two sides. Someone who only has a link to one event is on neither.
       side = demo && me && ['guest', 'organiser'].includes(cookie('side')) ? cookie('side') : '';
-      const person = side === 'guest' ? store.firstPerson() : account?.person ?? null;
+      person = side === 'guest' ? store.firstPerson() : account?.person ?? null;
       if (demo && side !== 'organiser') {
         if (route === 'GET ') return send(200, person ? views.whatsOn({ person, events: store.whatsOn() }) : views.login({ online }));
         if (area === 'new' || area === 'new-venue') return go('/');
       }
 
+      // What is left at the old address of a ticket that was passed to a friend.
+      const passed = area === 't' && action !== 'friend' ? store.passedOn(id, person) : null;
+      if (passed?.address) return go(`/t/${passed.address}`);
       if (!demo) {
         const toLogin = (as = '') => go(`/login${as && `?as=${as}`}${!isPost && url.pathname !== '/' ? `${as ? '&' : '?'}next=${safeNext(url.pathname)}` : ''}`);
         // Every page of an event or venue passes here, so none of them can forget to check whose it is.
@@ -197,7 +214,9 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
           if (store.isLocked(thing.organiser_id) && thing.organiser_id !== me?.id) return account ? need(null) : toLogin();
         }
         // A paid ticket belongs to an account, so its link is no use to anyone else.
-        if (area === 't') {
+        if (passed) {
+          if (passed.paid && !passed.byThem) return account ? need(null) : toLogin('guest');
+        } else if (area === 't' && action !== 'friend') {
           const booking = need(store.bookingByToken(id));
           if (booking.cents > 0 && !store.hasTicket(person, booking)) return account ? need(null) : toLogin('guest');
         }
@@ -267,7 +286,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
             setLogin('');
             return go('/');
           case 'GET tickets':
-            return send(200, views.yourTickets({ tickets: store.ticketsFor(person), real: true }));
+            return send(200, views.yourTickets({ tickets: store.ticketsFor(person), passed: store.passedFrom(person), real: true }));
           case 'GET account':
             if (id) need(null);
             return send(200, accountPage({ saved: url.searchParams.get('saved') }));
@@ -328,7 +347,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
           return go('/');
         case 'GET tickets':
           need(demo);
-          return person ? send(200, views.yourTickets({ tickets: store.ticketsFor(person) })) : go('/');
+          return person ? send(200, views.yourTickets({ tickets: store.ticketsFor(person), passed: store.passedFrom(person) })) : go('/');
 
         case 'POST reset': {
           need(demo && me);
@@ -577,7 +596,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
             }
             const booking = need(store.book(id, values, person));
             if (booking.isOrder) return go(`/o/${booking.token}`);
-            if (person) store.keepTicket(person, booking);
+            if (person && !booking.passedOn) store.keepTicket(person, booking);
             return go(`/t/${booking.token}`);
           } catch (error) {
             if (!(error instanceof Problem)) throw error;
@@ -612,7 +631,9 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
           }
           need(demo);
           const order = need(store.orderByToken(id));
-          if (order.status !== 'pending' && order.status !== 'paid') return send(422, views.checkout({ order, demo: true }));
+          // Already paid, and maybe passed to a friend since, so don't put it back in this account.
+          if (order.status === 'paid') return showOrder(id);
+          if (order.status !== 'pending') return send(422, views.checkout({ order, demo: true }));
           const booking = need(store.completeOrder(id, { cents: order.cents }));
           if (person) store.keepTicket(person, booking);
           return go(`/t/${booking.token}`);
@@ -628,7 +649,33 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
         }
 
         case 'GET t':
-          return send(200, views.ticket({ booking: need(store.bookingByToken(id)), demo: Boolean(demo), wallet: Boolean(wallet), pass: demo && passDetails(store.bookingByToken(id)), account: !demo && Boolean(account), login: !demo && !account, link: link(`/t/${id}`), kept: person && store.ticketsFor(person).some((b) => b.token === id) }));
+          return passed ? send(410, views.passedOn(passed)) : showTicket(id);
+        case 'POST t/pass':
+        case 'POST t/unpass':
+          // They may press a button on an old page after their friend has accepted.
+          if (passed) return go(`/t/${id}`);
+          try {
+            need(action === 'pass' ? store.makePass(id) : store.cancelPass(id));
+            return go(`/t/${id}#pass`);
+          } catch (error) {
+            if (!(error instanceof Problem)) throw error;
+            return showTicket(id, error.message);
+          }
+        // Under t, so the online demo also knows whose copy this link belongs to.
+        case 'GET t/friend':
+          return showPass(id);
+        case 'POST t/friend': {
+          const values = await readForm(req);
+          values.answers = readAnswers(values);
+          if (!demo && !person && store.passByToken(id)?.paid) return go(`/login?as=guest&next=/t/${id}/friend`);
+          try {
+            const accepted = store.acceptPass(id, values, person);
+            return accepted ? go(`/t/${accepted.token}`) : showPass(id);
+          } catch (error) {
+            if (!(error instanceof Problem)) throw error;
+            return showPass(id, { values, error: error.message });
+          }
+        }
         // The link is made when it is pressed, so nothing about a ticket is sent to Google before that.
         case 'GET t/wallet': {
           const booking = need(store.bookingByToken(id));
@@ -638,12 +685,13 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
         }
         case 'POST t/handback': {
           const values = await readForm(req);
+          if (passed) return go(`/t/${id}`);
           try {
             need(store.handBack(id, values.count, values.from));
             return go(`/t/${id}`);
           } catch (error) {
             if (!(error instanceof Problem)) throw error;
-            return send(422, views.ticket({ booking: need(store.bookingByToken(id)), link: link(`/t/${id}`), error: error.message }));
+            return showTicket(id, error.message);
           }
         }
 

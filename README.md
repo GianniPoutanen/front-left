@@ -121,6 +121,16 @@ New issuer accounts only work for test users until Google approves them. Before 
 
 Google gets the guest's name, how many people, the ticket type and the event's details, and only when the guest presses the link. It never gets their email, phone number or answers. Saved passes don't change if the event does.
 
+## Passing a ticket to a friend
+
+Guests can always pass a ticket on for free, until the event finishes or someone on it has been let in. Under **Pass to a friend** on the ticket page they make a one-time link and send it themselves. They can cancel it until it is accepted, and making a new one ends the old one.
+
+- **The friend** sees the event, date, ticket type, number of places and who it is from. They enter their name, answer that ticket's questions and accept. A paid ticket needs them to log in first and then belongs to their account. A free one doesn't.
+- **The first guest** keeps the ticket until then. Afterwards their link and account only show that it was passed on. Neither of them sees the other's answers, and the friend never sees the first guest's email or phone number.
+- **The whole booking** moves, so no places are freed or taken. The guest list and the door show the friend's name.
+- **Payments** stay with whoever paid, and so do refunds. Sales shows who paid and the receipt number next to the friend's name.
+- **A Google Wallet pass** the first guest saved can't be taken back, but the link in it no longer opens the ticket, and the door goes by name.
+
 ## Links
 
 Each event has links that anyone can use if they have them:
@@ -129,7 +139,7 @@ Each event has links that anyone can use if they have them:
 - **Door link:** see the guest list and let people in, so only share it with helpers
 - **Crew link:** see one timetable and, if it uses ticks, tick its jobs off. It can't change anything else or show other timetables. Links start off. On a timetable's page, the organiser can make one, replace it or turn it off, and an old link stops working at once
 
-A free ticket's link opens it for anyone who has it. A paid ticket only opens for the account that bought it. An event's dashboard and a saved venue also have addresses, but they only open for the organiser who owns them, once they are logged in.
+A free ticket's link opens it for anyone who has it. A paid ticket only opens for the account that bought it, or the friend's account it was passed to. A link for a friend works once. An event's dashboard and a saved venue also have addresses, but they only open for the organiser who owns them, once they are logged in.
 
 ## Not in this version
 

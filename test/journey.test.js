@@ -2171,3 +2171,250 @@ test('entries left outside the event get a note instead of an offer', async () =
   assert.doesNotMatch(await (await get(mine)).text(), note, 'only right after the change');
   assert.deepEqual(starts(event, t), ['2027-02-20T20:00']);
 });
+
+// ---- Passing a ticket to a friend ----
+const linkIn = (page) => page.match(/value="https?:\/\/[^/"]+(\/t\/[^"]+\/friend)"/)?.[1];
+const keyIn = (page) => page.match(/name="key" value="([^"]+)"/)[1];
+const passOn = (from, path, body = {}) => from.post(`${path}/pass`, body);
+/** Two accounts and a paid ticket that the first one bought. */
+async function paidPass(t) {
+  const { paidStore, sell } = shop(t);
+  const app = createApp(paidStore, { secure: true, wallet, now: () => clock });
+  await new Promise((done) => app.listen(0, '127.0.0.1', done));
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const [ana, ben, cat] = ['Ana', 'Ben', 'Cat'].map((name) => {
+    const account = paidStore.createAccount({ name, email: `${name.toLowerCase()}.login@example.com`, password: 'x', recovery: name });
+    return { cookie: `__Host-login=${paidStore.startSession(account.id)}`, person: account.person ?? { id: account.person_id } };
+  });
+  const ask = (path, who, body) => fetch(`http://127.0.0.1:${app.address().port}${path}`, { method: body ? 'POST' : 'GET', body: body && new URLSearchParams(body), headers: { cookie: who?.cookie ?? '' }, redirect: 'manual' });
+  const read = async (...args) => (await ask(...args)).text();
+  const event = sell({ questions: [{ text: 'Allergies?', required: '1' }] });
+  const q = event.questions[0].id;
+  const form = { ...buyer, key: 'ana-key', [`answer_${q}`]: 'Peanuts' };
+  const order = (await ask(`/e/${event.slug}/book`, ana, form)).headers.get('location');
+  const booking = paidStore.completeOrder(order.slice(3), { cents: 2500, receipt: 'TEST-ABC123' });
+  const path = `/t/${booking.token}`;
+  const makeLink = async (who = ana, at = path) => { assert.equal((await ask(`${at}/pass`, who, { x: '1' })).status, 303); return linkIn(await read(at, who)); };
+  const accept = (link, who, more = {}) => ask(link, who, { name: 'Ben', [`answer_${q}`]: 'Oysters', key: 'ben-key', ...more });
+  return { paidStore, ask, read, ana, ben, cat, event, order, form, booking, path, makeLink, accept, q };
+}
+
+test('a free ticket can be passed to a friend, without an account', async () => {
+  const event = make({ title: 'Pass night', after_info: 'Door code 4471', questions: [{ text: 'Allergies?', required: '1', door: '1' }], tickets: [ticket('Balcony', 10, at('19:00', '22:00'))] });
+  const q = event.questions[0].id;
+  const guest = member(), family = member(), friend = device();
+  const form = { name: 'Ana', size: '2', [`answer_${q}`]: 'Peanuts', key: 'pass-free' };
+  const path = (await guest.post(`/e/${event.slug}/book`, form)).headers.get('location');
+  await family.post(`${path}/keep`);
+  const before = store.eventBySlug(event.slug);
+  assert.match(await (await guest.get(path)).text(), /Pass to a friend/);
+  await passOn(guest, path);
+  const link = linkIn(await (await guest.get(path)).text());
+
+  const page = await (await friend.get(link)).text();
+  for (const shown of ['Pass night', 'Balcony', '2 people', 'Ana', 'Allergies?', '20 Feb']) assert.ok(page.includes(shown), shown);
+  for (const secret of ['Peanuts', '4471', path, event.manage_token, event.door_token]) assert.ok(!page.includes(secret), secret);
+  assert.equal((await guest.get(path)).status, 200, 'still theirs until it is accepted');
+
+  assert.equal((await friend.post(link, { name: '', [`answer_${q}`]: 'x' })).status, 422);
+  const missed = await friend.post(link, { name: '<b>Ben</b>' });
+  assert.equal(missed.status, 422);
+  assert.match(await missed.text(), /Please answer[\s\S]*value="&lt;b&gt;Ben&lt;\/b&gt;"/);
+  const accepting = { name: 'Ben', [`answer_${q}`]: 'Oysters', key: keyIn(page) };
+  const reply = await friend.post(link, accepting);
+  assert.equal(reply.status, 303);
+  const theirs = reply.headers.get('location');
+  assert.notEqual(theirs, path);
+  const ticketPage = await (await friend.get(theirs)).text();
+  assert.match(ticketPage, /You're in, Ben|You&#39;re in, Ben/);
+  assert.match(ticketPage, /Oysters/);
+  assert.doesNotMatch(ticketPage, /Peanuts/);
+
+  // Pressing the button twice leads to the same ticket. Anyone else finds the link used.
+  assert.equal((await friend.post(link, accepting)).headers.get('location'), theirs);
+  const second = await device().post(link, { ...accepting, key: 'someone else' });
+  assert.equal(second.status, 410);
+  assert.ok(!(await second.text()).includes(theirs));
+  assert.equal((await device().get(link)).status, 410);
+
+  const old = await guest.get(path);
+  assert.equal(old.status, 410);
+  const gone = await old.text();
+  assert.match(gone, /You passed this ticket on/);
+  for (const secret of ['Oysters', 'Ben', theirs, '4471']) assert.ok(!gone.includes(secret), secret);
+  for (const action of ['handback', 'keep', 'pass', 'unpass']) await guest.post(`${path}/${action}`, { count: '2', from: '2' });
+  assert.equal((await guest.get(`${path}/wallet`)).status, 404);
+  for (const who of [guest, family]) {
+    const list = await (await who.get('/tickets')).text();
+    assert.match(list, /Passed on/);
+    assert.ok(!list.includes(theirs) && list.includes(path));
+  }
+  // Sending the first booking form again must not lead to the friend's ticket.
+  assert.equal((await guest.post(`/e/${event.slug}/book`, form)).headers.get('location'), path);
+  assert.doesNotMatch(await (await guest.get('/tickets')).text(), new RegExp(theirs));
+
+  const after = store.eventBySlug(event.slug);
+  assert.deepEqual([after.booked, after.left], [before.booked, before.left]);
+  assert.deepEqual(store.guests(event.id).map((g) => [g.name, g.size]), [['Ben', 2]]);
+  assert.deepEqual(store.doorList(event).guests.map((g) => [g.name, g.size, g.answer]), [['Ben', 2, 'Oysters']]);
+});
+
+test('a free ticket goes into the account of a friend who has one, and can be passed again', async () => {
+  const event = make({ title: 'Pass along' });
+  const [one, two, three] = [member(), member(), member()];
+  const first = (await one.post(`/e/${event.slug}/book`, { name: 'One', size: '1' })).headers.get('location');
+  await passOn(one, first);
+  const link = linkIn(await (await one.get(first)).text());
+  const second = (await two.post(link, { name: 'Two', key: 'two' })).headers.get('location');
+  assert.ok((await (await two.get('/tickets')).text()).includes(second));
+  assert.equal((await two.get(link)).headers.get('location'), second, 'the link leads its new owner to the ticket');
+  await passOn(two, second);
+  const third = (await three.post(linkIn(await (await two.get(second)).text()), { name: 'Three', key: 'three' })).headers.get('location');
+  for (const [who, path] of [[one, first], [two, second]]) assert.equal((await who.get(path)).status, 410);
+  assert.equal((await two.post(link, { name: 'Two', key: 'two' })).headers.get('location'), second, 'an old form never leads to the newest ticket');
+  assert.equal((await three.get(third)).status, 200);
+  assert.deepEqual(store.guests(event.id).map((g) => g.name), ['Three']);
+});
+
+test('a link can be cancelled or replaced until it is accepted', async () => {
+  const event = make({ title: 'Pass undone' });
+  const guest = member(), friend = device();
+  const path = (await guest.post(`/e/${event.slug}/book`, { name: 'Ana', size: '1' })).headers.get('location');
+  const fresh = async () => { await passOn(guest, path); return linkIn(await (await guest.get(path)).text()); };
+  const one = await fresh(), two = await fresh();
+  assert.notEqual(one, two);
+  for (const reply of [await friend.get(one), await friend.post(one, { name: 'Ben' })]) assert.equal(reply.status, 404);
+  assert.equal((await friend.get(two)).status, 200);
+  await guest.post(`${path}/unpass`);
+  assert.equal(linkIn(await (await guest.get(path)).text()), undefined);
+  const reply = await friend.post(two, { name: 'Ben' });
+  assert.equal(reply.status, 404);
+  assert.match(await reply.text(), /cancelled or replaced/);
+  assert.equal((await guest.get(path)).status, 200);
+  assert.deepEqual(store.guests(event.id).map((g) => g.name), ['Ana']);
+});
+
+test('two friends accepting at once get one ticket between them', async () => {
+  const event = make({ title: 'Pass race' });
+  const booking = store.book(event.slug, { name: 'Ana', size: 3 });
+  const link = `/t/${store.makePass(booking.token)}/friend`;
+  const replies = await Promise.all(['Ben', 'Cat', 'Dee'].map((name) => device().post(link, { name, key: name })));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [303, 410, 410]);
+  assert.equal(store.guests(event.id).length, 1);
+  assert.equal(store.eventBySlug(event.slug).booked, 3);
+});
+
+test('a used, finished, cancelled or empty ticket cannot be passed on', async () => {
+  const refuse = async (event, booking, change, pattern) => {
+    const link = store.makePass(booking.token);
+    change();
+    assert.throws(() => store.makePass(booking.token), problem(pattern));
+    assert.throws(() => store.acceptPass(link, { name: 'Ben', key: 'k' }), problem(pattern));
+    assert.equal((await device().get(`/t/${link}/friend`)).status, 410);
+    assert.equal((await device().post(`/t/${link}/friend`, { name: 'Ben' })).status, 410);
+    assert.equal(store.bookingByToken(booking.token).name, 'Ana', 'nothing changed');
+  };
+  const inside = make();
+  await refuse(inside, store.book(inside.slug, { name: 'Ana', size: 2 }), () => arrive(inside, 1), /inside/);
+  const empty = make();
+  const back = store.book(empty.slug, { name: 'Ana', size: 1 });
+  await refuse(empty, back, () => store.handBack(back.token, 1, 1), /handed back/);
+  const held = make({ holds: [{ what: 'Crew', places: '2' }] });
+  const crew = store.addHeld(held, { hold: store.heldPlaces(held)[0].id, name: 'Ana', size: '1' });
+  await refuse(held, crew, () => store.removeHeld(held, store.guests(held.id)[0].id), /cancelled/);
+  const over = make();
+  const was = clock;
+  try { await refuse(over, store.book(over.slug, { name: 'Ana', size: 1 }), () => { clock = new Date(2027, 1, 20, 22, 30); }, /finished/); } finally { clock = was; }
+  // Paused bookings, or an event that has started, don't stop anyone passing a ticket on.
+  const paused = make();
+  const booking = store.book(paused.slug, { name: 'Ana', size: 1 });
+  store.setOpen(paused, false);
+  try { clock = new Date(2027, 1, 20, 20, 0); assert.ok(store.acceptPass(store.makePass(booking.token), { name: 'Ben' }).token); } finally { clock = was; }
+});
+
+test('a paid ticket moves to the account of the friend who accepts it', async (t) => {
+  const { paidStore, ask, read, ana, ben, cat, event, order, form, booking, path, makeLink, accept, q } = await paidPass(t);
+  const oldPass = passIn((await ask(`${path}/wallet`, ana)).headers.get('location')).pass;
+  for (const who of [ben, null]) assert.notEqual((await ask(`${path}/pass`, who, { x: '1' })).status, 200);
+  assert.equal(paidStore.passOf(booking), null, 'nobody else can make a link');
+  const link = await makeLink();
+  const before = paidStore.eventBySlug(event.slug);
+
+  // Without an account they can look, but have to log in to accept.
+  const look = await read(link);
+  assert.ok(look.includes(`next=${link}`));
+  assert.match(look, /refund goes to whoever paid/);
+  assert.doesNotMatch(look, /name="name"/);
+  assert.equal((await accept(link, null)).headers.get('location'), `/login?as=guest&next=${link}`);
+  assert.throws(() => paidStore.acceptPass(link.split('/')[2], { name: 'Ben', answers: { [q]: 'x' } }), problem(/Log in/));
+  for (const page of [look, await read(link, ben)]) for (const secret of ['Peanuts', 'example.com', '111', 'ABC123', booking.token]) assert.ok(!page.includes(secret), secret);
+
+  const theirs = (await accept(link, ben)).headers.get('location');
+  const mine = await read(theirs, ben);
+  assert.match(mine, /refund goes to whoever paid/);
+  for (const secret of ['Peanuts', 'example.com', '•••', booking.token]) assert.ok(!mine.includes(secret), secret);
+  assert.ok((await read('/tickets', ben)).includes(theirs));
+  assert.equal((await ask(link, cat)).status, 410);
+
+  // The first guest and everyone else are locked out, by every way in.
+  assert.equal((await ask(theirs, ana)).status, 404);
+  assert.equal((await ask(theirs)).status, 303);
+  const gone = await ask(path, ana);
+  assert.equal(gone.status, 410);
+  const goneText = await gone.text();
+  assert.match(goneText, /TEST-ABC123/);
+  assert.ok(!goneText.includes('Oysters') && !goneText.includes(theirs));
+  assert.equal((await ask(path, cat)).status, 404);
+  assert.equal((await ask(path)).status, 303);
+  assert.equal((await ask(order, ana)).headers.get('location'), path, 'the order leads to the old address');
+  assert.equal((await ask(`/e/${event.slug}/book`, ana, form)).headers.get('location'), path, 'so does the form sent again');
+  assert.equal((await ask(theirs, ana)).status, 404);
+  assert.ok(!(await read('/tickets', ana)).includes(theirs));
+
+  // An old Google Wallet pass only holds the old address, and the friend gets a pass of their own.
+  assert.ok(oldPass.linksModuleData.uris[0].uri.endsWith(path));
+  const newPass = passIn((await ask(`${theirs}/wallet`, ben)).headers.get('location')).pass;
+  assert.notEqual(newPass.id, oldPass.id);
+  assert.equal(newPass.ticketHolderName, 'Ben');
+
+  // The money can still be found, and nothing went back on sale.
+  const after = paidStore.eventBySlug(event.slug);
+  assert.deepEqual([after.booked, after.left], [before.booked, before.left]);
+  assert.equal(paidStore.orderByToken(order.slice(3)).booking_token, theirs.slice(3));
+  assert.equal(paidStore.completeOrder(order.slice(3), { cents: 2500 }).token, theirs.slice(3), 'PayPal saying so twice makes no second ticket');
+  const [row, ...others] = paidStore.guests(event.id);
+  assert.equal(others.length, 0);
+  assert.deepEqual([row.name, row.size, row.cents, row.receipt, row.paid_by, row.email], ['Ben', 2, 2500, 'TEST-ABC123', 'Ana', 'a•••@example.com']);
+  assert.deepEqual(row.answers.map((a) => a.answer), ['Oysters']);
+
+  // Passed back, it opens for the first guest again.
+  const back = await makeLink(ben, theirs);
+  const again = (await accept(back, ana, { name: 'Ana', key: 'back' })).headers.get('location');
+  assert.equal((await ask(again, ana)).status, 200);
+  for (const way of [path, order]) assert.equal((await ask(way, ana)).headers.get('location'), again);
+  assert.equal((await ask(theirs, ben)).status, 410);
+  assert.doesNotMatch(await read(theirs, ben), /ABC123/, 'only whoever paid sees the receipt there');
+});
+
+test('the sales page says who paid for a ticket that was passed on', async () => {
+  const event = make({ title: 'Paid by' });
+  const { sales } = await import('../src/views.js');
+  const row = { id: 1, name: 'Ben', size: 2, cents: 2500, receipt: 'TEST-ABC123', email: 'a•••@example.com', paid_by: 'Ana', answers: [], ticket_id: event.tickets[0].id };
+  assert.match(String(sales({ event, guests: [row] })), /\$25 paid by Ana, a•••@example\.com[\s\S]*Receipt TEST-ABC123/);
+  assert.match(String(sales({ event, guests: [{ ...row, paid_by: null }] })), /\$25 paid, a•••@example\.com/);
+});
+
+test('a ticket can be passed on in the demo', async (t) => {
+  const app = createApp(openDemo(), { demo: () => openDemo() });
+  await new Promise((done) => app.listen(0, '127.0.0.1', done));
+  t.after(() => { app.close(); app.closeAllConnections(); });
+  const ask = (path, side, body) => fetch(`http://127.0.0.1:${app.address().port}${path}`, { method: body ? 'POST' : 'GET', body: body && new URLSearchParams(body), redirect: 'manual', headers: { cookie: side ? `side=${side}` : '' } });
+  const path = (await (await ask('/tickets', 'guest')).text()).match(/href="(\/t\/[^"]+)"/)[1];
+  assert.equal((await ask(`${path}/pass`, 'guest', { x: '1' })).status, 303);
+  const link = linkIn(await (await ask(path, 'guest')).text());
+  const page = await (await ask(link)).text();
+  const answers = Object.fromEntries([...page.matchAll(/name="(answer_\d+)"/g)].map(([, name]) => [name, 'x']));
+  const theirs = (await ask(link, '', { name: 'Sam', key: 'demo', ...answers })).headers.get('location');
+  assert.match(await (await ask(theirs)).text(), /in, Sam/);
+  assert.equal((await ask(path, 'guest')).status, 410);
+});
