@@ -2022,3 +2022,152 @@ test('timetables made before crew links still open, with their links off', () =>
   assert.equal(again.crewView(again.crewToken(event, t)).timetable.id, t);
   again.close();
 });
+
+// ---- Moving timetables with their event ----
+/** Every time of an event, as the edit form sends it, after change has had a go at each one. */
+const shifted = (event, change) => ({ ...details, title: event.title, capacity: '10', tickets: ids(event).map((t) => ({ ...t, times: t.times.map((x, i) => ({ ...x, ...change(x, i) })) })) });
+const plusDays = (time, days) => new Date(Date.parse(`${time}:00Z`) + days * 864e5).toISOString().slice(0, 16);
+const move = (event, days) => store.updateEvent(event, shifted(event, (x) => ({ start: plusDays(x.start, days) })));
+const span = (event, id) => inside(event, id).entries.map((e) => [e.start, e.end, e.done]);
+/** One night with two timetables: a tick list that starts the day before, and bands that run late. */
+function planned(date = '2027-02-20') {
+  const event = make({ title: 'Barn dance', tickets: [ticket('', '', at(`${date}T19:00`, '23:00'))] });
+  const jobs = store.addTimetable(event, { name: 'Jobs', ticks: '1' }), bands = store.addTimetable(event, { name: 'Bands' });
+  const [before, after] = [-1, 1].map((n) => plusDays(`${date}T12:00`, n).slice(0, 10));
+  store.addEntries(event, jobs, { title: 'Set up', start: '09:00', end: '11:00', days: [before] });
+  store.addEntries(event, jobs, { title: 'Pack down', start: '10:00', days: [after] });
+  store.addEntries(event, bands, { title: 'Late set', start: '23:30', end: '02:30', days: [date] });
+  store.addEntries(event, bands, { title: 'Last song', start: '02:30', days: [date] });
+  return { event, jobs, bands };
+}
+
+test('timetables move with their event when the organiser says so', () => {
+  // Later over a month end, earlier over one, and over nights when clocks change in Australia and the United States.
+  for (const [date, days, night] of [['2027-02-20', 14, '2027-03-07'], ['2027-03-06', -14, '2027-02-21'], ['2027-03-27', 7, '2027-04-04'], ['2027-03-06', 7, '2027-03-14']]) {
+    const { event, jobs, bands } = planned(date);
+    const other = planned(date);
+    const old = [span(event, jobs), span(event, bands)];
+    store.tickEntry(event, inside(event, jobs).entries[0].id, true);
+    const saved = move(event, days);
+    const offer = store.moveOffer(saved);
+    assert.deepEqual([offer.days, offer.entries], [days, 4]);
+    assert.equal(inside(event, jobs).entries[0].start, old[0][0][0], 'nothing moves before they say so');
+    assert.equal(store.answerMove(saved, offer.key, true), 'moved');
+    const want = old.map((list) => list.map(([start, end]) => [plusDays(start, days), end && plusDays(end, days), false]));
+    assert.deepEqual([span(event, jobs), span(event, bands)], want, 'every entry moves, with its ticks cleared');
+    assert.equal(inside(event, bands).entries[1].start, `${night}T02:30`);
+    // The same answer again, or the other one, changes nothing.
+    assert.equal(store.answerMove(saved, offer.key, true), 'moved');
+    assert.equal(store.answerMove(saved, offer.key, false), 'moved');
+    assert.deepEqual([span(event, jobs), span(event, bands)], want);
+    assert.equal(store.moveOffer(saved), null);
+    assert.deepEqual(span(other.event, other.jobs).map((e) => e[0]), old[0].map((e) => e[0]), 'other events stay put');
+  }
+});
+
+test('saying no leaves timetables where they are', () => {
+  const { event, jobs } = planned();
+  store.tickEntry(event, inside(event, jobs).entries[0].id, true);
+  const old = span(event, jobs);
+  const { key } = store.moveOffer(move(event, 7));
+  assert.equal(store.answerMove(event, key, false), 'left');
+  assert.equal(store.answerMove(event, key, true), 'left');
+  assert.deepEqual(span(event, jobs), old);
+  assert.equal(store.moveOffer(event), null);
+});
+
+test('a move is only offered when every time moved by the same whole days', () => {
+  const withJob = () => { const event = festival(); store.addEntries(event, store.addTimetable(event, { name: 'Jobs' }), { title: 'Sweep', start: '10:00', days: [FRI] }); return event; };
+  const offered = (change) => { const event = withJob(); return store.moveOffer(store.updateEvent(event, shifted(event, change)))?.days; };
+  assert.equal(offered((x) => ({ start: plusDays(x.start, 7) })), 7);
+  assert.equal(offered((x, i) => ({ start: plusDays(x.start, 7 + i) })), undefined, 'uneven');
+  assert.equal(offered((x, i) => (i ? {} : { start: plusDays(x.start, -1) })), undefined, 'only one moved');
+  assert.equal(offered((x) => ({ start: x.start.replace('T16', 'T15') })), undefined, 'only the hours');
+  assert.equal(offered(() => ({ end: '22:00' })), undefined, 'only the finish');
+  assert.equal(offered((x) => ({ start: plusDays(x.start, 7).replace('T16', 'T15') })), undefined, 'days and hours');
+  assert.equal(offered(() => ({})), undefined, 'nothing');
+  const change = (edit) => { const event = withJob(); const input = shifted(event, () => ({})); edit(input.tickets[0].times); return store.moveOffer(store.updateEvent(event, input)); };
+  assert.equal(change((times) => times.pop()), null, 'a date removed');
+  assert.equal(change((times) => times.push(at('2027-02-22T16:00', '23:00'))), null, 'a date added');
+  // Without entries there is nothing to move.
+  const bare = festival();
+  assert.equal(store.moveOffer(move(bare, 7)), null);
+  store.addTimetable(bare, { name: 'Empty' });
+  assert.equal(store.moveOffer(move(store.eventByManageToken(bare.manage_token), 7)), null);
+});
+
+test('an unanswered move keeps up with later changes', () => {
+  const { event, jobs } = planned();
+  const again = () => store.eventByManageToken(event.manage_token);
+  const first = store.moveOffer(move(event, 7));
+  store.updateEvent(again(), shifted(again(), () => ({})));
+  assert.deepEqual(store.moveOffer(event), first, 'saving again without a change keeps the question');
+  move(again(), 3);
+  const second = store.moveOffer(event);
+  assert.equal(second.days, 10, 'both moves together');
+  const old = span(event, jobs);
+  assert.equal(store.answerMove(event, first.key, true), '', 'an old page moves nothing');
+  assert.deepEqual(span(event, jobs), old);
+  move(again(), -10);
+  assert.equal(store.moveOffer(event), null, 'back where it began');
+  // Once entries are put on the new days by hand, moving them all would be wrong.
+  move(again(), 7);
+  const { id, title } = inside(event, jobs).entries[0];
+  store.changeEntry(event, id, { title: `${title} early`, day: FRI, start: '09:00', end: '11:00' });
+  assert.equal(store.moveOffer(event).days, 7, 'a new name is not a new time');
+  store.changeEntry(event, id, { title, day: '2027-02-26', start: '09:00', end: '11:00' });
+  assert.equal(store.moveOffer(event), null);
+  move(again(), 1);
+  store.addEntries(event, jobs, { title: 'Extra', start: '12:00', days: ['2027-02-28'] });
+  assert.equal(store.moveOffer(event), null);
+});
+
+test('the dashboard asks about moving timetables, once and only its organiser', async () => {
+  const { mine, event, t } = await crewed();
+  const id = event.tickets[0].id, time = event.tickets[0].times[0].id;
+  const edit = (start, more) => post(`${mine}/edit`, { ...details, t0_id: id, t0_s0_id: time, t0_s0_start: start, t0_s0_end: '22:00', ...more });
+  const follow = async (reply) => { assert.equal(reply.status, 303); return (await get(reply.headers.get('location'))).text(); };
+  assert.doesNotMatch(await follow(await edit('2027-02-20T19:00')), /Your event moved/);
+  // The number of days comes from the server, whatever the form says.
+  const asked = await follow(await edit('2027-02-27T19:00', { days: '99' }));
+  assert.match(asked, /Your event moved 7 days later\. Move your timetable entry too\?[\s\S]*unticked[\s\S]*Move them[\s\S]*Leave them/);
+  const key = asked.match(/name="key" value="([^"]+)"/)[1];
+  const answer = (body, path = mine, headers) => post(`${path}/move`, { key, answer: 'move', days: '99', ...body }, headers);
+  // Someone else's account, no account, and another event of the same organiser.
+  const stranger = await signUp('move-stranger@example.com');
+  assert.equal((await answer({}, mine, { cookie: stranger })).status, 404);
+  assert.equal((await answer({}, mine, { cookie: '' })).headers.get('location'), '/login');
+  const other = await crewed();
+  assert.match(await follow(await answer({}, other.mine)), /out of date/);
+  assert.equal((await answer({ answer: 'maybe' })).status, 404);
+  assert.deepEqual([starts(event, t), starts(other.event, other.t)], [['2027-02-20T20:00'], ['2027-02-20T20:00']]);
+  // Sent twice at once.
+  const replies = await Promise.all([answer(), answer()]);
+  for (const reply of replies) assert.match(await follow(reply), /Your timetables moved too/);
+  assert.deepEqual(starts(event, t), ['2027-02-27T20:00']);
+  assert.doesNotMatch(await (await get(mine)).text(), /Your event moved/);
+  const next = await follow(await edit('2027-02-26T19:00'));
+  assert.match(next, /Your event moved 1 day earlier/);
+  assert.match(await follow(await answer({ key: next.match(/name="key" value="([^"]+)"/)[1], answer: 'leave' })), /stayed where they are/);
+  assert.deepEqual(starts(event, t), ['2027-02-27T20:00']);
+});
+
+test('entries left outside the event get a note instead of an offer', async () => {
+  const { mine, event, t } = await crewed();
+  const [{ id, times: [time] }] = event.tickets;
+  const edit = async (...times) => {
+    const fields = Object.fromEntries(times.flatMap(([start, end, tid], i) => [[`t0_s${i}_start`, start], [`t0_s${i}_end`, end], [`t0_s${i}_id`, tid ?? '']]));
+    const reply = await post(`${mine}/edit`, { ...details, t0_id: id, ...fields });
+    assert.equal(reply.status, 303);
+    return (await get(reply.headers.get('location'))).text();
+  };
+  const note = /1 timetable entry is outside your event&#39;s days|1 timetable entry is outside your event's days/;
+  assert.doesNotMatch(await edit(['2027-02-20T18:00', '22:00', time.id]), note, 'only the hours changed');
+  assert.doesNotMatch(await edit(['2027-02-21T19:00', '23:00', time.id]), note, 'the day before still counts');
+  const page = await edit(['2027-02-25T18:00', '22:00', time.id]);
+  assert.match(page, note);
+  assert.match(page, new RegExp(`href="${mine}/schedule"[^>]*>Calendar`));
+  assert.doesNotMatch(page, /Your event moved/);
+  assert.doesNotMatch(await (await get(mine)).text(), note, 'only right after the change');
+  assert.deepEqual(starts(event, t), ['2027-02-20T20:00']);
+});

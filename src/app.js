@@ -92,6 +92,11 @@ function nextSaturdayEvening(now) {
   return wallClock(date);
 }
 
+const MOVES = new Map(Object.entries({
+  moved: 'Your timetables moved too, and every job is ready to tick off again.',
+  left: 'Your timetables stayed where they are.',
+  old: 'That question was out of date, so nothing changed.',
+}));
 const TELL_GUESTS = "Saved. People have already booked, and we don't send messages yet, so they will only see the change if they open their ticket again. Please tell them about it.";
 
 /**
@@ -361,7 +366,7 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
         case 'GET m':
         case 'POST m/open': {
           const event = need(store.eventByManageToken(id));
-          const show = (status, more) => send(status, views.manage({ event, arrived: letIn(event), venue: store.venueOf(event), timetables: store.timetablesOf(event),
+          const show = (status, more) => send(status, views.manage({ event, arrived: letIn(event), venue: store.venueOf(event), timetables: store.timetablesOf(event), move: store.moveOffer(event),
             locked: store.isLocked(event.organiser_id), links: { guest: link(`/e/${event.slug}`), manage: link(`/m/${event.manage_token}`) }, ...more }));
           if (isPost) {
             const open = (await readForm(req)).open === '1';
@@ -374,7 +379,14 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
             }
           }
           const saved = url.searchParams.get('saved');
-          return show(200, { notice: saved === 'opened' ? 'Bookings are open. Share the link for guests to get started.' : saved === 'changed' && event.booked > 0 ? TELL_GUESTS : saved ? 'Saved.' : '' });
+          return show(200, { check: url.searchParams.has('check'), notice: MOVES.get(saved) ?? (saved === 'opened' ? 'Bookings are open. Share the link for guests to get started.' : saved === 'changed' && event.booked > 0 ? TELL_GUESTS : saved ? 'Saved.' : '') });
+        }
+        // How far to move them is remembered here, never taken from the form.
+        case 'POST m/move': {
+          const event = need(store.eventByManageToken(id));
+          const { key, answer } = await readForm(req);
+          need(['move', 'leave'].includes(answer));
+          return go(`/m/${id}?saved=${store.answerMove(event, key, answer === 'move') || 'old'}`);
         }
         case 'GET m/tickets':
         case 'POST m/held': {
@@ -458,7 +470,8 @@ export function createHandler(store, { files = {}, wallet, payments, shareHost =
             if (values.saved !== undefined && picked?.id !== linked?.id) store.switchPlace(event, picked);
             const plan = (e) => JSON.stringify([e.place, e.about, e.after_info, e.contact, e.tickets.map((t) => [t.id, t.area, t.info, t.times.map((time) => [time.start, time.end, time.open])])]);
             const changed = plan(saved) !== plan(event);
-            return go(`/m/${id}?saved=${changed ? 'changed' : 'yes'}`);
+            const times = (e) => JSON.stringify(e.loads.map((t) => [t.start, t.end]));
+            return go(`/m/${id}?saved=${changed ? 'changed' : 'yes'}${times(saved) !== times(event) ? '&check=days' : ''}`);
           } catch (error) {
             if (!(error instanceof Problem)) throw error;
             return send(422, views.eventForm({ ...form, values: { ...values, tickets: showTickets(values.tickets) }, error: error.message, start: error.page }));

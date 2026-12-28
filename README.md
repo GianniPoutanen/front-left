@@ -40,7 +40,7 @@ Each event's dashboard leads to a page for each part of running it.
 **Needed to go live, and working now**
 
 1. Tickets & Passes: ticket types, places, and how full the room gets
-2. Calendar & Schedule: a tab for each day, with ticket times and your own timetables. Make one for each stage, area or job, repeat entries through the day, and tick jobs off. Each timetable can have a private link for crew
+2. Calendar & Schedule: a tab for each day, with ticket times and your own timetables. Make one for each stage, area or job, repeat entries through the day, and tick jobs off. Each timetable can have a private link for crew. If every date of an event moves by the same number of days, the dashboard offers to move the timetables too
 3. Venue & Floor Plan: details, contact and access (no floor plan yet)
 4. Checklist & Planning
 5. Wristbands & Access: the door list and its link (no wristbands yet)
@@ -153,6 +153,12 @@ When an event has more than one kind of ticket, each can have its own descriptio
 On **Tickets & Passes**, organisers can put a named person in a held place. It takes nothing off sale. They get their own ticket link and show on the door list with what the place is held for, which their ticket doesn't mention.
 
 A saved venue can also keep several contacts, an access list that guests see before they book, and places that are always held back, such as crew or wheelchair spaces. All of these are lists that people add to and name themselves. New lists like these should use `public/rows.js` and `rowList` in `src/views.js`.
+
+## Moving timetables with an event
+
+Timetable entries keep their own dates. When every time of an event moves by the same whole number of days, the dashboard asks whether to move its timetables as well. Nothing moves unless the organiser says so. Moving keeps the times of day and clears the ticks, because the work has to be done again.
+
+The question waits until it is answered, and adds up if the event moves again first. It goes away if the organiser starts putting entries on new days by hand. Other changes, such as moving only some dates or changing the hours, don't get an offer. If they leave entries outside the event's days, with a day allowed on each side, the dashboard says so after saving.
 
 ## Where things are
 
