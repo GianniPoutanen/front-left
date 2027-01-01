@@ -4,8 +4,7 @@ data/
 .dev.vars
 *.key
 
-# Ravenseat (the queue's data, the agents' worktrees and local secrets)
-scripts/.queue/
+# Agent worktrees and local secrets
 .claude/worktrees/
 .claude/settings.local.json
 .env
