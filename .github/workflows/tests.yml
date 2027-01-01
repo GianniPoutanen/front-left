@@ -1,13 +1,11 @@
-# Runs the test suite. Superseded runs are cancelled, and docs-only changes are skipped (paths-ignore).
+# Runs the test suite. Superseded runs are cancelled. Changes to documents run too, because the tests check the project memory.
 # Every action is pinned to a commit SHA (the tag is in the comment): a tag can be moved to other code, a SHA cannot.
 name: tests
 
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
-    paths-ignore: ['**/*.md', 'docs/**']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
