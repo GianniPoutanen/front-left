@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "share": "node src/server.js --share",
     "demo": "node src/server.js --demo --share",
-    "test": "node --test"
+    "test": "node --test",
+    "memory": "node scripts/memory.js"
   }
 }

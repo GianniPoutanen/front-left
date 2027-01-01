@@ -186,3 +186,5 @@ The question waits until it is answered, and adds up if the event moves again fi
 - `public/form.js` and `public/guests.js`: the two pages of the event form
 - `public/`: styles, small helpers and the door list
 - `test/`: automated tests
+- `docs/memory/`: decisions, lessons and how it all fits together, for whoever works on it next. `AGENTS.md` says how to use it
+- `scripts/memory.js`: makes the index of that memory, and checks it
